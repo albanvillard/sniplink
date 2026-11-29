@@ -5,6 +5,7 @@ class PrestationModel {
   final double price;
   final String? description;
   final String? coiffeurId;
+  final String salonId;
 
   const PrestationModel({
     required this.id,
@@ -13,6 +14,7 @@ class PrestationModel {
     required this.price,
     this.description,
     this.coiffeurId,
+    this.salonId = '',
   });
 
   factory PrestationModel.fromMap(Map<String, dynamic> map, String documentId) {
@@ -42,6 +44,7 @@ class PrestationModel {
       price: parsedPrice,
       description: map['description']?.toString(),
       coiffeurId: map['coiffeurId']?.toString(),
+      salonId: (map['salonId'] ?? '').toString(),
     );
   }
 
@@ -52,6 +55,7 @@ class PrestationModel {
       'price': price,
       if (description != null) 'description': description,
       if (coiffeurId != null) 'coiffeurId': coiffeurId,
+      'salonId': salonId,
     };
   }
 
@@ -62,4 +66,3 @@ class PrestationModel {
     return '${price.toStringAsFixed(2)} €';
   }
 }
-

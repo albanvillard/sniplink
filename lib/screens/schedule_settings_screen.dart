@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/user_model.dart';
+import '../providers/barber_provider.dart';
 import '../repositories/auth_repository.dart';
 
 class ScheduleSettingsScreen extends ConsumerStatefulWidget {
@@ -29,6 +30,7 @@ class _ScheduleSettingsScreenState
     extends ConsumerState<ScheduleSettingsScreen> {
   final Map<int, _DayConfig> _schedule = {};
   bool _initialized = false;
+  String? _initializedSalonId;
   bool _isSaving = false;
 
   static const List<MapEntry<int, String>> _weekDays = [
@@ -57,8 +59,8 @@ class _ScheduleSettingsScreenState
     return '$h:$m';
   }
 
-  void _initSchedule(UserModel? user) {
-    if (_initialized) return;
+  void _initSchedule(UserModel? user, String activeSalonId) {
+    if (_initialized && _initializedSalonId == activeSalonId) return;
 
     final defaultOpen = _parseTime(
       user?.openTime ?? '09:00',
@@ -69,7 +71,8 @@ class _ScheduleSettingsScreenState
       const TimeOfDay(hour: 19, minute: 0),
     );
     final closedDays = user?.closedDays ?? const <int>[];
-    final weekly = user?.weeklySchedule ?? const <int, DaySchedule>{};
+    final weekly =
+        user?.scheduleForSalon(activeSalonId) ?? const <int, DaySchedule>{};
 
     for (final entry in _weekDays) {
       final dayKey = entry.key;
@@ -90,6 +93,7 @@ class _ScheduleSettingsScreenState
     }
 
     _initialized = true;
+    _initializedSalonId = activeSalonId;
   }
 
   Future<void> _pickTimeForDay(int dayKey, {required bool isOpening}) async {
@@ -230,15 +234,29 @@ class _ScheduleSettingsScreenState
 
       closedDays.sort();
 
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(coiffeurId)
-          .update({
+      final activeSalon = ref.read(activeSalonProvider);
+      final activeSalonId =
+          (userModel?.activeSalonId?.trim().isNotEmpty == true)
+              ? userModel!.activeSalonId!.trim()
+              : (activeSalon?.id.trim() ?? '');
+
+      final Map<String, dynamic> updatePayload = {
         'weeklySchedule': serializedWeekly,
         'closedDays': closedDays,
         'openTime': fallbackOpen ?? '09:00',
         'closeTime': fallbackClose ?? '19:00',
-      });
+      };
+
+      if (activeSalonId.isNotEmpty) {
+        updatePayload['schedulesBySalon'] = {
+          activeSalonId: serializedWeekly,
+        };
+      }
+
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(coiffeurId)
+          .set(updatePayload, SetOptions(merge: true));
 
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -270,7 +288,12 @@ class _ScheduleSettingsScreenState
   @override
   Widget build(BuildContext context) {
     final userModel = ref.watch(userModelProvider).value;
-    _initSchedule(userModel);
+    final activeSalon = ref.watch(activeSalonProvider);
+    final activeSalonId =
+        (userModel?.activeSalonId?.trim().isNotEmpty == true)
+            ? userModel!.activeSalonId!.trim()
+            : (activeSalon?.id.trim() ?? '');
+    _initSchedule(userModel, activeSalonId);
 
     return Scaffold(
       backgroundColor: Colors.white,

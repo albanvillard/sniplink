@@ -53,6 +53,7 @@ class BookingNotifier extends AsyncNotifier<void> {
         serviceName: appointment.serviceName,
         coiffeurId: appointment.coiffeurId,
         coiffeurName: appointment.coiffeurName,
+        salonId: appointment.salonId,
         price: appointment.price,
         date: exactDateTime,
         timeSlot: appointment.timeSlot,
@@ -125,8 +126,9 @@ class BookingNotifier extends AsyncNotifier<void> {
   Future<void> blockTimeSlot(
     DateTime date,
     String timeSlot,
-    String coiffeurId,
-  ) async {
+    String coiffeurId, {
+    String salonId = '',
+  }) async {
     state = const AsyncValue.loading();
     try {
       final docRef =
@@ -143,6 +145,7 @@ class BookingNotifier extends AsyncNotifier<void> {
         'serviceName': 'Pause',
         'coiffeurId': coiffeurId,
         'coiffeurName': '',
+        'salonId': salonId,
         'price': 0.0,
         'date': Timestamp.fromDate(mergedDate),
         'timeSlot': timeSlot,

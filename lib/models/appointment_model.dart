@@ -8,6 +8,7 @@ class AppointmentModel {
   final String? serviceName;
   final String coiffeurId;
   final String coiffeurName;
+  final String salonId;
   final double price;
   final DateTime date;
   final String timeSlot;
@@ -23,6 +24,7 @@ class AppointmentModel {
     this.serviceName,
     required this.coiffeurId,
     required this.coiffeurName,
+    this.salonId = '',
     required this.price,
     required this.date,
     required this.timeSlot,
@@ -39,6 +41,7 @@ class AppointmentModel {
     String? serviceName,
     String? coiffeurId,
     String? coiffeurName,
+    String? salonId,
     double? price,
     DateTime? date,
     String? timeSlot,
@@ -54,6 +57,7 @@ class AppointmentModel {
       serviceName: serviceName ?? this.serviceName,
       coiffeurId: coiffeurId ?? this.coiffeurId,
       coiffeurName: coiffeurName ?? this.coiffeurName,
+      salonId: salonId ?? this.salonId,
       price: price ?? this.price,
       date: date ?? this.date,
       timeSlot: timeSlot ?? this.timeSlot,
@@ -72,6 +76,7 @@ class AppointmentModel {
       if (serviceName != null) 'serviceName': serviceName,
       'coiffeurId': coiffeurId,
       'coiffeurName': coiffeurName,
+      'salonId': salonId,
       'price': price,
       'date': Timestamp.fromDate(date),
       'timeSlot': timeSlot,
@@ -126,18 +131,19 @@ class AppointmentModel {
     }
 
     return AppointmentModel(
-      id: map['id'] ?? '',
-      clientId: map['clientId'] ?? '',
+      id: (map['id'] ?? '').toString(),
+      clientId: (map['clientId'] ?? '').toString(),
       clientName: map['clientName']?.toString(),
       serviceId: map['serviceId']?.toString(),
       serviceName: map['serviceName']?.toString(),
-      coiffeurId: map['coiffeurId'] ?? '',
-      coiffeurName: map['coiffeurName'] ?? '',
-      price: map['price']?.toDouble() ?? 0.0,
+      coiffeurId: (map['coiffeurId'] ?? '').toString(),
+      coiffeurName: (map['coiffeurName'] ?? '').toString(),
+      salonId: (map['salonId'] ?? '').toString(),
+      price: (map['price'] as num?)?.toDouble() ?? 0.0,
       date: parseDate(map['date'], timeSlot),
       timeSlot: timeSlot,
-      status: map['status'] ?? 'pending',
-      description: map['description'],
+      status: (map['status'] ?? 'pending').toString(),
+      description: map['description']?.toString(),
       note: map['note']?.toString(),
     );
   }

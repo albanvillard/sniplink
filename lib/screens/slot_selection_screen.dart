@@ -11,6 +11,7 @@ import '../utils/time_utils.dart';
 
 class SlotSelectionScreen extends ConsumerStatefulWidget {
   final PrestationModel prestation;
+  final String? salonId;
   final String? coiffeurId;
   final String? coiffeurName;
   final AppointmentModel? appointmentToReschedule;
@@ -18,6 +19,7 @@ class SlotSelectionScreen extends ConsumerStatefulWidget {
   const SlotSelectionScreen({
     super.key,
     required this.prestation,
+    this.salonId,
     this.coiffeurId,
     this.coiffeurName,
     this.appointmentToReschedule,
@@ -175,6 +177,12 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
                   ? currentUser!.displayName!.trim()
                   : null));
 
+      final effectiveSalonId = (widget.salonId?.trim().isNotEmpty == true)
+          ? widget.salonId!.trim()
+          : (widget.appointmentToReschedule?.salonId.trim().isNotEmpty == true
+              ? widget.appointmentToReschedule!.salonId.trim()
+              : widget.prestation.salonId.trim());
+
       final newAppointment = AppointmentModel(
         id: '',
         clientId: clientId,
@@ -184,6 +192,7 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
         coiffeurId:
             widget.coiffeurId ?? widget.prestation.coiffeurId ?? '',
         coiffeurName: widget.coiffeurName ?? 'Sniplink Studio',
+        salonId: effectiveSalonId,
         price: widget.prestation.price,
         date: exactDateTime,
         timeSlot: _selectedTimeSlot!,
@@ -238,6 +247,11 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
   Widget build(BuildContext context) {
     final effectiveCoiffeurId =
         widget.coiffeurId ?? widget.prestation.coiffeurId ?? '';
+    final effectiveSalonId = (widget.salonId?.trim().isNotEmpty == true)
+        ? widget.salonId!.trim()
+        : (widget.appointmentToReschedule?.salonId.trim().isNotEmpty == true
+            ? widget.appointmentToReschedule!.salonId.trim()
+            : widget.prestation.salonId.trim());
     final selectedDate = ref.watch(selectedDateProvider);
     final normalizedDate = DateTime(
       selectedDate.year,
@@ -249,7 +263,7 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
     final availableSlots = generateTimeSlotsForDay(
       date: normalizedDate,
       duration: barber?.slotDuration ?? 30,
-      weeklySchedule: barber?.weeklySchedule,
+      weeklySchedule: barber?.scheduleForSalon(effectiveSalonId),
       defaultOpenTime: barber?.openTime ?? '09:00',
       defaultCloseTime: barber?.closeTime ?? '19:00',
       defaultClosedDays: barber?.closedDays ?? const [],

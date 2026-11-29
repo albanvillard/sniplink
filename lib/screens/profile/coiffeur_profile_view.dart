@@ -1,18 +1,118 @@
+import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../../controllers/auth_controller.dart';
+import '../../models/salon_model.dart';
 import '../../providers/barber_provider.dart';
 import '../../repositories/auth_repository.dart';
+import '../../widgets/avatar_widget.dart';
 import '../edit_profile_screen.dart';
 import '../manage_services_screen.dart';
+import '../pro_social_links_screen.dart';
 import '../schedule_settings_screen.dart';
 
-class CoiffeurProfileView extends ConsumerWidget {
+class CoiffeurProfileView extends ConsumerStatefulWidget {
   const CoiffeurProfileView({super.key});
 
-  Future<void> _handleLogout(BuildContext context, WidgetRef ref) async {
+  @override
+  ConsumerState<CoiffeurProfileView> createState() =>
+      _CoiffeurProfileViewState();
+}
+
+class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
+  bool _isUploadingPhoto = false;
+
+  Future<void> _pickAndSavePhoto({
+    required String currentUid,
+    required String? activeSalonId,
+  }) async {
+    if (_isUploadingPhoto || currentUid.isEmpty) return;
+
+    try {
+      final pickedFile = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 400,
+        maxHeight: 400,
+        imageQuality: 60,
+      );
+      if (pickedFile == null) return;
+
+      setState(() => _isUploadingPhoto = true);
+
+      final bytes = await pickedFile.readAsBytes();
+      final base64String = base64Encode(bytes);
+
+      if (base64String.length >= 500000) {
+        if (mounted) {
+          setState(() => _isUploadingPhoto = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Image trop volumineuse. Veuillez choisir une photo plus légère.',
+              ),
+              backgroundColor: Colors.red.shade800,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        return;
+      }
+
+      final firestore = FirebaseFirestore.instance;
+
+      // 1. Sauvegarde dans users/{uid}
+      await firestore.collection('users').doc(currentUid).set(
+        {'photoBase64': base64String},
+        SetOptions(merge: true),
+      );
+
+      // 2. Sauvegarde dans salons/{activeSalonId} si un espace est actif
+      if (activeSalonId != null && activeSalonId.trim().isNotEmpty) {
+        await firestore.collection('salons').doc(activeSalonId.trim()).set(
+          {'photoBase64': base64String},
+          SetOptions(merge: true),
+        );
+      }
+
+      if (mounted) {
+        setState(() => _isUploadingPhoto = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Photo mise à jour avec succès.',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            backgroundColor: Colors.black,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isUploadingPhoto = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur lors de l\'import de la photo : $e'),
+            backgroundColor: Colors.red.shade800,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _handleLogout(BuildContext context) async {
     final shouldLogout = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -62,14 +162,226 @@ class CoiffeurProfileView extends ConsumerWidget {
     }
   }
 
+  String _buildSalonShareLink(String salonId) {
+    final base = Uri.base;
+    final hasHttpOrigin =
+        base.hasScheme && (base.scheme == 'http' || base.scheme == 'https');
+    final origin = hasHttpOrigin ? base.origin : 'https://sniplink.app';
+    return '$origin/?salon=$salonId';
+  }
+
+  void _showShareSalonBottomSheet(
+    BuildContext context, {
+    required SalonModel? activeSalon,
+    required String fallbackName,
+    required String fallbackCity,
+    required String fallbackId,
+  }) {
+    final salonId = (activeSalon != null && activeSalon.id.trim().isNotEmpty)
+        ? activeSalon.id.trim()
+        : fallbackId;
+    final salonName =
+        (activeSalon != null && activeSalon.name.trim().isNotEmpty)
+            ? activeSalon.name.trim()
+            : fallbackName;
+    final salonCity =
+        (activeSalon != null && activeSalon.city.trim().isNotEmpty)
+            ? activeSalon.city.trim()
+            : fallbackCity;
+    final shareLink = _buildSalonShareLink(salonId);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  salonName,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.black,
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                if (salonCity.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    salonCity,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Colors.grey.shade600,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 24),
+
+                // QR Code noir sur blanc
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: Colors.grey.shade200,
+                        width: 1.2,
+                      ),
+                    ),
+                    child: QrImageView(
+                      data: shareLink,
+                      version: QrVersions.auto,
+                      size: 200.0,
+                      backgroundColor: Colors.white,
+                      eyeStyle: const QrEyeStyle(
+                        eyeShape: QrEyeShape.square,
+                        color: Colors.black,
+                      ),
+                      dataModuleStyle: const QrDataModuleStyle(
+                        dataModuleShape: QrDataModuleShape.square,
+                        color: Colors.black,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                // Encadré gris très clair affichant le lien
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF7F7F8),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.grey.shade200,
+                      width: 1,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.link_rounded,
+                        size: 18,
+                        color: Colors.grey.shade600,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          shareLink,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.black87,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Bouton noir "Copier le lien"
+                SizedBox(
+                  height: 52,
+                  child: ElevatedButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: shareLink));
+                      if (sheetContext.mounted) {
+                        Navigator.of(sheetContext).pop();
+                      }
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            backgroundColor: Colors.black,
+                            behavior: SnackBarBehavior.floating,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            content: const Text(
+                              'Lien copié !',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.black,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(
+                      Icons.copy_rounded,
+                      size: 18,
+                      color: Colors.white,
+                    ),
+                    label: const Text(
+                      'Copier le lien',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final userModel = ref.watch(userModelProvider).value;
     final firebaseUser = FirebaseAuth.instance.currentUser;
     final activeSalon = ref.watch(activeSalonProvider);
+
     final currentUid = (userModel != null && userModel.id.isNotEmpty)
         ? userModel.id
         : (firebaseUser?.uid ?? '');
+    final activeSalonId =
+        (userModel?.activeSalonId?.trim().isNotEmpty == true)
+            ? userModel!.activeSalonId!.trim()
+            : (activeSalon?.id.trim() ?? '');
+
     final salonInviteCode = activeSalon?.inviteCode?.trim();
     final isSalonOwnerWithInviteCode = activeSalon != null &&
         activeSalon.type == 'salon' &&
@@ -78,20 +390,29 @@ class CoiffeurProfileView extends ConsumerWidget {
         currentUid.isNotEmpty &&
         activeSalon.ownerId == currentUid;
 
-    // Nom dynamique résolu via le modèle ou Firebase Auth
-    final String displayName = (userModel?.displayName.trim().isNotEmpty == true)
-        ? userModel!.displayName.trim()
-        : (userModel?.firstName != null && userModel!.firstName!.trim().isNotEmpty)
-            ? '${userModel.firstName} ${userModel.lastName ?? ''}'.trim()
-            : (firebaseUser?.displayName?.trim().isNotEmpty == true)
-                ? firebaseUser!.displayName!.trim()
-                : 'Coiffeur';
+    // Nom dynamique résolu via l'espace actif, le modèle ou Firebase Auth
+    final String displayName =
+        (activeSalon != null && activeSalon.name.trim().isNotEmpty)
+            ? activeSalon.name.trim()
+            : (userModel?.displayName.trim().isNotEmpty == true)
+                ? userModel!.displayName.trim()
+                : (userModel?.firstName != null &&
+                        userModel!.firstName!.trim().isNotEmpty)
+                    ? '${userModel.firstName} ${userModel.lastName ?? ''}'.trim()
+                    : (firebaseUser?.displayName?.trim().isNotEmpty == true)
+                        ? firebaseUser!.displayName!.trim()
+                        : 'Coiffeur';
 
     final String email = userModel?.email.isNotEmpty == true
         ? userModel!.email
         : (firebaseUser?.email ?? '');
 
     final String? photoUrl = firebaseUser?.photoURL;
+    final String? photoBase64 =
+        (activeSalon?.photoBase64 != null &&
+                activeSalon!.photoBase64!.trim().isNotEmpty)
+            ? activeSalon.photoBase64
+            : userModel?.photoBase64;
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -106,23 +427,57 @@ class CoiffeurProfileView extends ConsumerWidget {
               children: [
                 const SizedBox(height: 12),
 
-                // En-tête dynamique : Photo de profil & Nom
+                // En-tête dynamique : Avatar circulaire cliquable avec icône caméra & Nom
                 Center(
                   child: Column(
                     children: [
-                      CircleAvatar(
-                        radius: 48,
-                        backgroundColor: const Color(0xFFF2F2F4),
-                        backgroundImage: (photoUrl != null && photoUrl.isNotEmpty)
-                            ? NetworkImage(photoUrl)
-                            : null,
-                        child: (photoUrl == null || photoUrl.isEmpty)
-                            ? Icon(
-                                Icons.person,
-                                size: 48,
-                                color: Colors.grey.shade700,
-                              )
-                            : null,
+                      GestureDetector(
+                        onTap: () => _pickAndSavePhoto(
+                          currentUid: currentUid,
+                          activeSalonId: activeSalonId,
+                        ),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            AvatarWidget(
+                              photoBase64: photoBase64,
+                              fallbackImageUrl: photoUrl,
+                              initial: displayName,
+                              size: 96,
+                              isCircle: true,
+                              backgroundColor: const Color(0xFFF2F2F4),
+                            ),
+                            Positioned(
+                              bottom: 0,
+                              right: 0,
+                              child: Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: Colors.black,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 2,
+                                  ),
+                                ),
+                                child: _isUploadingPhoto
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(7),
+                                        child: CircularProgressIndicator(
+                                          color: Colors.white,
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.camera_alt_outlined,
+                                        size: 15,
+                                        color: Colors.white,
+                                      ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 16),
                       Text(
@@ -299,7 +654,8 @@ class CoiffeurProfileView extends ConsumerWidget {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (context) => const ScheduleSettingsScreen(),
+                            builder: (context) =>
+                                const ScheduleSettingsScreen(),
                           ),
                         );
                       },
@@ -329,6 +685,63 @@ class CoiffeurProfileView extends ConsumerWidget {
                           context,
                           MaterialPageRoute(
                             builder: (context) => const ManageServicesScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.qr_code_2,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                      title: const Text(
+                        'Partager mon lien de réservation',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.grey.shade400,
+                        size: 20,
+                      ),
+                      onTap: () => _showShareSalonBottomSheet(
+                        context,
+                        activeSalon: activeSalon,
+                        fallbackName: displayName,
+                        fallbackCity: userModel?.city ?? '',
+                        fallbackId: userModel?.activeSalonId ?? currentUid,
+                      ),
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.alternate_email,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                      title: const Text(
+                        'Mes réseaux sociaux',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.grey.shade400,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const ProSocialLinksScreen(),
                           ),
                         );
                       },
@@ -391,7 +804,7 @@ class CoiffeurProfileView extends ConsumerWidget {
                         color: Colors.red.shade300,
                         size: 20,
                       ),
-                      onTap: () => _handleLogout(context, ref),
+                      onTap: () => _handleLogout(context),
                     ),
                   ],
                 ),

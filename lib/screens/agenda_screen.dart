@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../models/appointment_model.dart';
 import '../models/prestation_model.dart';
+import '../providers/barber_provider.dart';
 import '../providers/booking_provider.dart';
 import '../repositories/auth_repository.dart';
 import '../utils/time_utils.dart';
@@ -102,13 +103,24 @@ final agendaAppointmentsProvider = StreamProvider<List<AppointmentModel>>((ref) 
   }
 
   final role = (userModel?.role ?? 'client').toLowerCase().trim();
+  final activeSalon = ref.watch(activeSalonProvider);
+  final activeSalonId =
+      (userModel?.activeSalonId?.trim().isNotEmpty == true)
+          ? userModel!.activeSalonId!.trim()
+          : (activeSalon?.id.trim() ?? '');
+
   final Query<Map<String, dynamic>> query;
   if (role == 'admin') {
     query = FirebaseFirestore.instance.collection('appointments');
   } else if (role == 'coiffeur' || role == 'pro') {
-    query = FirebaseFirestore.instance
-        .collection('appointments')
-        .where('coiffeurId', isEqualTo: userId);
+    query = activeSalonId.isNotEmpty
+        ? FirebaseFirestore.instance
+            .collection('appointments')
+            .where('coiffeurId', isEqualTo: userId)
+            .where('salonId', isEqualTo: activeSalonId)
+        : FirebaseFirestore.instance
+            .collection('appointments')
+            .where('coiffeurId', isEqualTo: userId);
   } else {
     query = FirebaseFirestore.instance
         .collection('appointments')
@@ -813,12 +825,24 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
                               ? null
                               : () async {
                                   Navigator.of(sheetContext).pop();
+                                  final userModel =
+                                      ref.read(userModelProvider).value;
+                                  final activeSalon =
+                                      ref.read(activeSalonProvider);
+                                  final activeSalonId = (userModel
+                                              ?.activeSalonId
+                                              ?.trim()
+                                              .isNotEmpty ==
+                                          true)
+                                      ? userModel!.activeSalonId!.trim()
+                                      : (activeSalon?.id.trim() ?? '');
                                   await ref
                                       .read(bookingProvider.notifier)
                                       .blockTimeSlot(
                                         selectedDate,
                                         slot,
                                         targetCoiffeurId,
+                                        salonId: activeSalonId,
                                       );
                                   if (!mounted) return;
                                   final state = ref.read(bookingProvider);
@@ -886,6 +910,11 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
   Widget build(BuildContext context) {
     final selectedDate = ref.watch(agendaSelectedDateProvider);
     final userModel = ref.watch(userModelProvider).value;
+    final activeSalon = ref.watch(activeSalonProvider);
+    final activeSalonId =
+        (userModel?.activeSalonId?.trim().isNotEmpty == true)
+            ? userModel!.activeSalonId!.trim()
+            : (activeSalon?.id.trim() ?? '');
     final appointmentsAsync = ref.watch(agendaAppointmentsProvider);
 
     final formattedSelectedDay = _capitalize(
@@ -897,11 +926,11 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
       floatingActionButton: FloatingActionButton(
         onPressed: () {
           final dayAppointments = appointmentsAsync.value ?? [];
-          final baseBlocks = userModel != null && userModel.role == 'coiffeur'
+          final baseBlocks = userModel != null && userModel.isPro
               ? generateTimeSlotsForDay(
                   date: selectedDate,
                   duration: userModel.slotDuration,
-                  weeklySchedule: userModel.weeklySchedule,
+                  weeklySchedule: userModel.scheduleForSalon(activeSalonId),
                   defaultOpenTime: userModel.openTime,
                   defaultCloseTime: userModel.closeTime,
                   defaultClosedDays: userModel.closedDays,
@@ -1094,11 +1123,12 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
               ),
             ),
             data: (dayAppointments) {
-              final baseBlocks = userModel != null && userModel.role == 'coiffeur'
+              final baseBlocks = userModel != null && userModel.isPro
                   ? generateTimeSlotsForDay(
                       date: selectedDate,
                       duration: userModel.slotDuration,
-                      weeklySchedule: userModel.weeklySchedule,
+                      weeklySchedule:
+                          userModel.scheduleForSalon(activeSalonId),
                       defaultOpenTime: userModel.openTime,
                       defaultCloseTime: userModel.closeTime,
                       defaultClosedDays: userModel.closedDays,

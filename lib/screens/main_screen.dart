@@ -6,13 +6,14 @@ import '../controllers/auth_controller.dart';
 import '../models/salon_model.dart';
 import '../models/user_model.dart';
 import '../providers/barber_provider.dart';
+import '../providers/crm_providers.dart';
 import '../repositories/auth_repository.dart';
 import 'agenda_screen.dart';
 import 'auth/pro_setup_screen.dart';
 // TODO: FIDELITE
 // import 'client/loyalty_screen.dart';
-import 'clients_directory_screen.dart';
 import 'feed_screen.dart';
+import 'pro_clients_screen.dart';
 import 'profile/profil_screen.dart';
 
 class MainScreen extends ConsumerStatefulWidget {
@@ -39,6 +40,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
     );
     ref.invalidate(userModelProvider);
     ref.invalidate(agendaAppointmentsProvider);
+    ref.invalidate(salonClientsProvider);
   }
 
   void _showSalonSwitcherBottomSheet(
@@ -249,7 +251,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       const FeedScreen(), // Onglet 0 : Liste des professionnels / Prestations
       const AgendaScreen(), // Onglet 1 : Agenda Client / Coiffeur
       if (isCoiffeur)
-        const ClientsDirectoryScreen(), // Onglet 2 (Coiffeur) : Fiches Clients CRM
+        const ProClientsScreen(), // Onglet 2 (Pro) : Annuaire Clients Mini-CRM isolé par activeSalonId
       // TODO: FIDELITE
       // if (!isCoiffeur) const LoyaltyScreen(), // Onglet 2 (Client) : Programme de Fidélité
       const ProfilScreen(), // Onglet Profil

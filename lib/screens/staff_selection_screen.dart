@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/salon_model.dart';
 import '../models/user_model.dart';
+import '../widgets/avatar_widget.dart';
 import 'service_selection_screen.dart';
 
 /// Provider qui récupère la liste des profils UserModel à partir d'une liste d'UIDs (staffIds).
@@ -61,6 +62,7 @@ class StaffSelectionScreen extends ConsumerWidget {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ServiceSelectionScreen(
+          salonId: salon.id,
           coiffeurId: selectedCoiffeurId,
           coiffeurName: displayTitle,
           salonOwnerId: salon.ownerId,
@@ -151,11 +153,27 @@ class StaffSelectionScreen extends ConsumerWidget {
                       color: Colors.grey.shade600,
                     ),
                   ),
+                  if (salon.socialLinks.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    SalonSocialChips(socialLinks: salon.socialLinks),
+                  ],
                   const SizedBox(height: 24),
 
                   // 1. OPTION "SANS PRÉFÉRENCE"
                   _buildChoiceCard(
-                    icon: Icons.auto_awesome_outlined,
+                    leadingWidget: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: Colors.black,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.auto_awesome_outlined,
+                        size: 20,
+                        color: Colors.white,
+                      ),
+                    ),
                     title: 'Sans préférence',
                     subtitle: 'Premier coiffeur disponible au salon',
                     isHighlighted: true,
@@ -200,7 +218,12 @@ class StaffSelectionScreen extends ConsumerWidget {
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: _buildChoiceCard(
-                        icon: Icons.person_outline,
+                        leadingWidget: AvatarWidget(
+                          photoBase64: member.photoBase64,
+                          initial: memberName,
+                          size: 44,
+                          borderRadius: 12,
+                        ),
                         title: memberName,
                         subtitle: subtitle,
                         isHighlighted: false,
@@ -222,7 +245,7 @@ class StaffSelectionScreen extends ConsumerWidget {
   }
 
   Widget _buildChoiceCard({
-    required IconData icon,
+    required Widget leadingWidget,
     required String title,
     required String subtitle,
     required bool isHighlighted,
@@ -247,19 +270,7 @@ class StaffSelectionScreen extends ConsumerWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
             child: Row(
               children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: isHighlighted ? Colors.black : Colors.grey.shade100,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    icon,
-                    size: 20,
-                    color: isHighlighted ? Colors.white : Colors.black,
-                  ),
-                ),
+                leadingWidget,
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(

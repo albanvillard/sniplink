@@ -1,15 +1,95 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/salon_model.dart';
 import '../providers/barber_provider.dart';
+import '../repositories/auth_repository.dart';
+import '../widgets/avatar_widget.dart';
 import 'service_selection_screen.dart';
 import 'staff_selection_screen.dart';
 
-class FeedScreen extends ConsumerWidget {
+class FeedScreen extends ConsumerStatefulWidget {
   const FeedScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<FeedScreen> createState() => _FeedScreenState();
+}
+
+class _FeedScreenState extends ConsumerState<FeedScreen> {
+  bool _isHandlingDeepLink = false;
+
+  void _navigateToSalonBooking(BuildContext context, SalonModel salon) {
+    final name =
+        salon.name.trim().isNotEmpty ? salon.name.trim() : 'Établissement';
+    final targetCoiffeurId = salon.staffIds.isNotEmpty
+        ? salon.staffIds.first
+        : (salon.ownerId.isNotEmpty ? salon.ownerId : salon.id);
+
+    if (salon.staffIds.length > 1) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => StaffSelectionScreen(
+            salon: salon,
+          ),
+        ),
+      );
+    } else {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => ServiceSelectionScreen(
+            salonId: salon.id,
+            coiffeurId: targetCoiffeurId,
+            coiffeurName: name,
+            salonOwnerId: salon.ownerId,
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handlePendingSalonDeepLink(String salonId) async {
+    if (_isHandlingDeepLink) return;
+    _isHandlingDeepLink = true;
+
+    // On remet immédiatement pendingSalonIdProvider à null pour éviter toute boucle
+    ref.read(pendingSalonIdProvider.notifier).state = null;
+
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('salons')
+          .doc(salonId)
+          .get();
+      if (!mounted) return;
+      if (doc.exists && doc.data() != null) {
+        final salon = SalonModel.fromMap(doc.data()!, docId: doc.id);
+        _navigateToSalonBooking(context, salon);
+      }
+    } catch (_) {
+      // Ignorer silencieusement si le salon n'existe plus
+    } finally {
+      _isHandlingDeepLink = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final salonsState = ref.watch(salonsListProvider);
+    final pendingSalonId = ref.watch(pendingSalonIdProvider);
+    final userModel = ref.watch(userModelProvider).value;
+
+    if (pendingSalonId != null &&
+        pendingSalonId.trim().isNotEmpty &&
+        userModel != null &&
+        !userModel.isPro &&
+        !_isHandlingDeepLink) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _handlePendingSalonDeepLink(pendingSalonId.trim());
+        }
+      });
+    }
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -73,32 +153,9 @@ class FeedScreen extends ConsumerWidget {
                   final isSalonType = salon.type == 'salon';
                   final badgeLabel = isSalonType ? 'Salon' : 'Indépendant';
                   final initial = name.isNotEmpty ? name[0].toUpperCase() : 'S';
-                  final targetCoiffeurId = salon.staffIds.isNotEmpty
-                      ? salon.staffIds.first
-                      : (salon.ownerId.isNotEmpty ? salon.ownerId : salon.id);
 
                   void navigateToBooking() {
-                    if (salon.staffIds.length > 1) {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => StaffSelectionScreen(
-                            salon: salon,
-                          ),
-                        ),
-                      );
-                    } else {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => ServiceSelectionScreen(
-                            coiffeurId: targetCoiffeurId,
-                            coiffeurName: name,
-                            salonOwnerId: salon.ownerId,
-                          ),
-                        ),
-                      );
-                    }
+                    _navigateToSalonBooking(context, salon);
                   }
 
                   return Container(
@@ -133,27 +190,12 @@ class FeedScreen extends ConsumerWidget {
                               Row(
                                 crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
-                                  // Initiale de l'établissement
-                                  Container(
-                                    width: 48,
-                                    height: 48,
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFF7F7F8),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: Colors.grey.shade200,
-                                        width: 0.8,
-                                      ),
-                                    ),
-                                    alignment: Alignment.center,
-                                    child: Text(
-                                      initial,
-                                      style: const TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.black,
-                                      ),
-                                    ),
+                                  // Photo / Initiale de l'établissement
+                                  AvatarWidget(
+                                    photoBase64: salon.photoBase64,
+                                    initial: initial,
+                                    size: 48,
+                                    borderRadius: 12,
                                   ),
                                   const SizedBox(width: 14),
 

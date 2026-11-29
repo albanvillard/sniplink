@@ -9,6 +9,8 @@ class SalonModel {
   final String ownerId;
   final List<String> staffIds;
   final String? inviteCode;
+  final String? photoBase64;
+  final Map<String, String> socialLinks;
 
   SalonModel({
     required this.id,
@@ -18,6 +20,8 @@ class SalonModel {
     required this.ownerId,
     List<String>? staffIds,
     this.inviteCode,
+    this.photoBase64,
+    this.socialLinks = const {},
   }) : staffIds = (staffIds != null && staffIds.isNotEmpty)
             ? staffIds
             : (ownerId.isNotEmpty ? [ownerId] : const []);
@@ -37,6 +41,8 @@ class SalonModel {
     String? ownerId,
     List<String>? staffIds,
     String? inviteCode,
+    String? photoBase64,
+    Map<String, String>? socialLinks,
   }) {
     return SalonModel(
       id: id ?? this.id,
@@ -46,6 +52,8 @@ class SalonModel {
       ownerId: ownerId ?? this.ownerId,
       staffIds: staffIds ?? this.staffIds,
       inviteCode: inviteCode ?? this.inviteCode,
+      photoBase64: photoBase64 ?? this.photoBase64,
+      socialLinks: socialLinks ?? this.socialLinks,
     );
   }
 
@@ -60,6 +68,8 @@ class SalonModel {
           ? staffIds
           : (ownerId.isNotEmpty ? [ownerId] : const <String>[]),
       'inviteCode': type == 'salon' ? inviteCode : null,
+      if (photoBase64 != null) 'photoBase64': photoBase64,
+      'socialLinks': socialLinks,
     };
   }
 
@@ -77,7 +87,8 @@ class SalonModel {
       parsedStaffIds.add(ownerId);
     }
 
-    final rawType = (map['type'] ?? 'independent').toString().toLowerCase().trim();
+    final rawType =
+        (map['type'] ?? 'independent').toString().toLowerCase().trim();
     final normalizedType = rawType == 'salon' ? 'salon' : 'independent';
 
     final rawInviteCode = map['inviteCode']?.toString().trim().toUpperCase();
@@ -86,6 +97,22 @@ class SalonModel {
             rawInviteCode.isNotEmpty)
         ? rawInviteCode
         : null;
+
+    final rawPhoto = map['photoBase64']?.toString().trim();
+    final parsedPhotoBase64 =
+        (rawPhoto != null && rawPhoto.isNotEmpty) ? rawPhoto : null;
+
+    final Map<String, String> parsedSocialLinks = {};
+    final rawSocialLinks = map['socialLinks'];
+    if (rawSocialLinks is Map) {
+      rawSocialLinks.forEach((key, value) {
+        final k = key.toString().toLowerCase().trim();
+        final v = (value ?? '').toString().trim();
+        if (k.isNotEmpty && v.isNotEmpty) {
+          parsedSocialLinks[k] = v;
+        }
+      });
+    }
 
     return SalonModel(
       id: (docId != null && docId.isNotEmpty)
@@ -97,6 +124,8 @@ class SalonModel {
       ownerId: ownerId,
       staffIds: parsedStaffIds,
       inviteCode: parsedInviteCode,
+      photoBase64: parsedPhotoBase64,
+      socialLinks: parsedSocialLinks,
     );
   }
 
@@ -110,7 +139,9 @@ class SalonModel {
         other.type == type &&
         other.ownerId == ownerId &&
         listEquals(other.staffIds, staffIds) &&
-        other.inviteCode == inviteCode;
+        other.inviteCode == inviteCode &&
+        other.photoBase64 == photoBase64 &&
+        mapEquals(other.socialLinks, socialLinks);
   }
 
   @override
@@ -122,5 +153,7 @@ class SalonModel {
         ownerId,
         Object.hashAll(staffIds),
         inviteCode,
+        photoBase64,
+        Object.hashAll(socialLinks.entries),
       );
 }

@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/prestation_model.dart';
+import '../providers/barber_provider.dart';
 import '../providers/prestation_provider.dart';
 import '../repositories/auth_repository.dart';
 
@@ -94,7 +95,11 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
     }
   }
 
-  void _showAddServiceSheet(BuildContext context, String coiffeurId) {
+  void _showAddServiceSheet(
+    BuildContext context,
+    String coiffeurId,
+    String salonId,
+  ) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -102,17 +107,25 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => _AddServiceBottomSheet(coiffeurId: coiffeurId),
+      builder: (ctx) => _AddServiceBottomSheet(
+        coiffeurId: coiffeurId,
+        salonId: salonId,
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final userModel = ref.watch(userModelProvider).value;
+    final activeSalon = ref.watch(activeSalonProvider);
     final coiffeurId =
         userModel?.id ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+    final activeSalonId =
+        (userModel?.activeSalonId?.trim().isNotEmpty == true)
+            ? userModel!.activeSalonId!.trim()
+            : (activeSalon?.id.trim() ?? '');
 
-    final servicesAsync = ref.watch(coiffeurServicesProvider(coiffeurId));
+    final servicesAsync = ref.watch(salonServicesProvider(activeSalonId));
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -268,7 +281,8 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
         ),
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () => _showAddServiceSheet(context, coiffeurId),
+        onPressed: () =>
+            _showAddServiceSheet(context, coiffeurId, activeSalonId),
         backgroundColor: Colors.black,
         elevation: 3,
         shape: RoundedRectangleBorder(
@@ -286,8 +300,12 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
 
 class _AddServiceBottomSheet extends StatefulWidget {
   final String coiffeurId;
+  final String salonId;
 
-  const _AddServiceBottomSheet({required this.coiffeurId});
+  const _AddServiceBottomSheet({
+    required this.coiffeurId,
+    required this.salonId,
+  });
 
   @override
   State<_AddServiceBottomSheet> createState() => _AddServiceBottomSheetState();
@@ -328,6 +346,7 @@ class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
         'duration': '$duration min',
         'duree': duration,
         'coiffeurId': widget.coiffeurId,
+        'salonId': widget.salonId,
         'createdAt': FieldValue.serverTimestamp(),
       });
 

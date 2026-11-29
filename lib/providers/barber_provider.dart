@@ -4,6 +4,30 @@ import '../models/salon_model.dart';
 import '../models/user_model.dart';
 import '../repositories/auth_repository.dart';
 
+/// Notifier qui capture le paramètre d'URL `?salon=...` au lancement de l'application
+/// et permet de le remettre à `null` une fois la redirection effectuée.
+class PendingSalonIdNotifier extends Notifier<String?> {
+  @override
+  String? build() {
+    final raw = Uri.base.queryParameters['salon']?.trim();
+    return (raw != null && raw.isNotEmpty) ? raw : null;
+  }
+
+  @override
+  set state(String? value) {
+    super.state = value;
+  }
+
+  void clear() {
+    super.state = null;
+  }
+}
+
+final pendingSalonIdProvider =
+    NotifierProvider<PendingSalonIdNotifier, String?>(() {
+  return PendingSalonIdNotifier();
+});
+
 /// Écoute en temps réel la liste des établissements depuis la collection Firestore `salons`.
 final salonsListProvider = StreamProvider<List<SalonModel>>((ref) {
   return FirebaseFirestore.instance

@@ -1,19 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/prestation_model.dart';
+import '../providers/barber_provider.dart';
 import '../providers/prestation_provider.dart';
+import '../widgets/avatar_widget.dart';
 import 'slot_selection_screen.dart';
 
 export '../models/prestation_model.dart';
 export '../providers/prestation_provider.dart';
 
 class ServiceSelectionScreen extends ConsumerWidget {
+  final String? salonId;
   final String? coiffeurId;
   final String? coiffeurName;
   final String? salonOwnerId;
 
   const ServiceSelectionScreen({
     super.key,
+    this.salonId,
     this.coiffeurId,
     this.coiffeurName,
     this.salonOwnerId,
@@ -21,22 +25,19 @@ class ServiceSelectionScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final targetSalonId = salonId?.trim() ?? '';
     final targetId = coiffeurId?.trim() ?? '';
-    final fallbackOwnerId = salonOwnerId?.trim() ?? '';
+    final salon = targetSalonId.isNotEmpty
+        ? ref.watch(salonByIdProvider(targetSalonId)).value
+        : null;
+    final socialLinks = salon?.socialLinks ?? const <String, String>{};
 
-    // Écoute des prestations filtrées par l'ID du coiffeur (ou du propriétaire du salon en fallback)
-    final primaryAsync = targetId.isNotEmpty
-        ? ref.watch(coiffeurServicesProvider(targetId))
-        : ref.watch(prestationsProvider);
-
-    final prestationsAsync = primaryAsync.whenData((list) {
-      if (list.isNotEmpty ||
-          fallbackOwnerId.isEmpty ||
-          fallbackOwnerId == targetId) {
-        return list;
-      }
-      return ref.watch(coiffeurServicesProvider(fallbackOwnerId)).value ?? list;
-    });
+    // Charge uniquement les prestations correspondant au salon sélectionné (.where('salonId', isEqualTo: selectedSalon.id))
+    final prestationsAsync = targetSalonId.isNotEmpty
+        ? ref.watch(salonServicesProvider(targetSalonId))
+        : (targetId.isNotEmpty
+            ? ref.watch(coiffeurServicesProvider(targetId))
+            : ref.watch(prestationsProvider));
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -68,7 +69,22 @@ class ServiceSelectionScreen extends ConsumerWidget {
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
-          child: prestationsAsync.when(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (socialLinks.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 14, 24, 10),
+                  child: SalonSocialChips(socialLinks: socialLinks),
+                ),
+                Divider(
+                  height: 0.5,
+                  thickness: 0.5,
+                  color: Colors.grey.shade200,
+                ),
+              ],
+              Expanded(
+                child: prestationsAsync.when(
             loading: () => const Center(
               child: CircularProgressIndicator(
                 color: Colors.black,
@@ -144,6 +160,9 @@ class ServiceSelectionScreen extends ConsumerWidget {
                           MaterialPageRoute(
                             builder: (_) => SlotSelectionScreen(
                               prestation: prestation,
+                              salonId: targetSalonId.isNotEmpty
+                                  ? targetSalonId
+                                  : prestation.salonId,
                               coiffeurId: coiffeurId,
                               coiffeurName: coiffeurName,
                             ),
@@ -155,6 +174,9 @@ class ServiceSelectionScreen extends ConsumerWidget {
                 },
               );
             },
+          ),
+              ),
+            ],
           ),
         ),
       ),
