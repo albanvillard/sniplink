@@ -1,0 +1,46 @@
+{
+  "project_info": {
+    "project_number": "179097778147",
+    "project_id": "sniplink-98dea",
+    "storage_bucket": "sniplink-98dea.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:179097778147:android:50a07bc1e0f08fa34752d6",
+        "android_client_info": {
+          "package_name": "com.example.flutter_sniplink"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "179097778147-r39cki9q0ef6cbgb5am2go5u51veqem0.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBfORmzp38gyrGFGVakpazIqV97gZvn3Vs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "179097778147-r39cki9q0ef6cbgb5am2go5u51veqem0.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "179097778147-ka0on4utj8m82t5u6hlpaa8uoie5bhjk.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.flutterSniplink"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
