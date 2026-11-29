@@ -90,7 +90,8 @@ class MainApp extends ConsumerWidget {
                     );
                   }
 
-                  if (userModel.role == 'pro' &&
+                  final role = userModel.role.toLowerCase().trim();
+                  if (role == 'pro' &&
                       (!userModel.isProfileComplete ||
                           userModel.salonIds.isEmpty)) {
                     return const ProSetupScreen();
@@ -100,7 +101,11 @@ class MainApp extends ConsumerWidget {
                     return const OnboardingScreen();
                   }
 
-                  return const MainScreen();
+                  if (role == 'pro' || role == 'coiffeur') {
+                    return const MainScreen(isProView: true);
+                  }
+
+                  return const MainScreen(isProView: false);
                 },
               );
             },

@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -87,17 +88,20 @@ final agendaSelectedDateProvider =
 final agendaAppointmentsProvider = StreamProvider<List<AppointmentModel>>((ref) {
   final selectedDate = ref.watch(agendaSelectedDateProvider);
   final userModel = ref.watch(userModelProvider).value;
-  if (userModel == null) {
+  final authUid = FirebaseAuth.instance.currentUser?.uid ??
+      ref.watch(authStateChangesProvider).value?.uid ??
+      '';
+  if (userModel == null && authUid.isEmpty) {
     return Stream.value([]);
   }
 
-  final authUid = ref.watch(authStateChangesProvider).value?.uid ?? '';
-  final userId = userModel.id.isNotEmpty ? userModel.id : authUid;
+  final userId =
+      (userModel != null && userModel.id.isNotEmpty) ? userModel.id : authUid;
   if (userId.isEmpty) {
     return Stream.value([]);
   }
 
-  final role = userModel.role.toLowerCase().trim();
+  final role = (userModel?.role ?? 'client').toLowerCase().trim();
   final Query<Map<String, dynamic>> query;
   if (role == 'admin') {
     query = FirebaseFirestore.instance.collection('appointments');
@@ -280,7 +284,18 @@ class AgendaScreen extends ConsumerWidget {
           ),
         ),
         data: (userModel) {
+          final authUid = FirebaseAuth.instance.currentUser?.uid ??
+              ref.watch(authStateChangesProvider).value?.uid ??
+              '';
           if (userModel == null) {
+            if (authUid.isNotEmpty) {
+              return const Center(
+                child: CircularProgressIndicator(
+                  color: Colors.black,
+                  strokeWidth: 2,
+                ),
+              );
+            }
             return Center(
               child: Text(
                 'Utilisateur non connecté.',
@@ -291,8 +306,6 @@ class AgendaScreen extends ConsumerWidget {
 
           final role = userModel.role.toLowerCase().trim();
           if (role == 'coiffeur' || role == 'pro' || role == 'admin') {
-            final authUid =
-                ref.watch(authStateChangesProvider).value?.uid ?? '';
             final coiffeurId =
                 userModel.id.isNotEmpty ? userModel.id : authUid;
             return _CoiffeurAgendaView(

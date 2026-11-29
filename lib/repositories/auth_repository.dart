@@ -33,15 +33,23 @@ final authStateChangesProvider = StreamProvider<User?>((ref) {
 
 // Provider pour récupérer les données Firestore de l'utilisateur connecté
 final userModelProvider = StreamProvider<UserModel?>((ref) {
-  final user = ref.watch(authStateChangesProvider).value;
-  if (user == null) {
+  final authUser =
+      ref.watch(authStateChangesProvider).value ?? FirebaseAuth.instance.currentUser;
+  if (authUser == null) {
     return Stream.value(null);
   }
-  
+
   final firestore = ref.watch(firestoreProvider);
-  return firestore.collection('users').doc(user.uid).snapshots().map((snapshot) {
+  return firestore
+      .collection('users')
+      .doc(authUser.uid)
+      .snapshots()
+      .map((snapshot) {
     if (snapshot.exists && snapshot.data() != null) {
-      return UserModel.fromMap(snapshot.data()!);
+      return UserModel.fromMap({
+        ...snapshot.data()!,
+        'id': snapshot.id,
+      });
     }
     return null;
   });

@@ -1,7 +1,9 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../controllers/auth_controller.dart';
+import '../../providers/barber_provider.dart';
 import '../../repositories/auth_repository.dart';
 import '../edit_profile_screen.dart';
 import '../manage_services_screen.dart';
@@ -64,6 +66,17 @@ class CoiffeurProfileView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final userModel = ref.watch(userModelProvider).value;
     final firebaseUser = FirebaseAuth.instance.currentUser;
+    final activeSalon = ref.watch(activeSalonProvider);
+    final currentUid = (userModel != null && userModel.id.isNotEmpty)
+        ? userModel.id
+        : (firebaseUser?.uid ?? '');
+    final salonInviteCode = activeSalon?.inviteCode?.trim();
+    final isSalonOwnerWithInviteCode = activeSalon != null &&
+        activeSalon.type == 'salon' &&
+        salonInviteCode != null &&
+        salonInviteCode.isNotEmpty &&
+        currentUid.isNotEmpty &&
+        activeSalon.ownerId == currentUid;
 
     // Nom dynamique résolu via le modèle ou Firebase Auth
     final String displayName = (userModel?.displayName.trim().isNotEmpty == true)
@@ -139,6 +152,124 @@ class CoiffeurProfileView extends ConsumerWidget {
                 ),
 
                 const SizedBox(height: 36),
+
+                // CODE D'INVITATION DU SALON (uniquement si type == 'salon', inviteCode != null et propriétaire)
+                if (isSalonOwnerWithInviteCode) ...[
+                  _buildSectionHeader('CODE D\'INVITATION ÉQUIPE'),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 16,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: Colors.black,
+                        width: 1.0,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(
+                            Icons.vpn_key_outlined,
+                            color: Colors.black,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                activeSalon.name.isNotEmpty
+                                    ? 'Inviter un coiffeur · ${activeSalon.name}'
+                                    : 'Inviter un coiffeur',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey.shade600,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                salonInviteCode,
+                                style: const TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.black,
+                                  letterSpacing: 3.0,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: salonInviteCode),
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  backgroundColor: Colors.black,
+                                  behavior: SnackBarBehavior.floating,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  content: Text(
+                                    'Code $salonInviteCode copié dans le presse-papiers.',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.black,
+                            side: const BorderSide(
+                              color: Colors.black,
+                              width: 1,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          icon: const Icon(
+                            Icons.copy_rounded,
+                            size: 16,
+                            color: Colors.black,
+                          ),
+                          label: const Text(
+                            'Copier',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.black,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                ],
 
                 // SECTION 1 : GESTION DU SALON
                 _buildSectionHeader('GESTION DU SALON'),

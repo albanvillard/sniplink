@@ -78,8 +78,11 @@ class UserModel {
   final Map<int, DaySchedule> weeklySchedule;
   final List<String> salonIds;
   final String? activeSalonId;
+  final int loyaltyPoints;
 
-  bool get isPro => role == 'pro' || role == 'coiffeur';
+  bool get isPro =>
+      role.toLowerCase().trim() == 'pro' ||
+      role.toLowerCase().trim() == 'coiffeur';
 
   UserModel({
     required this.id,
@@ -102,6 +105,7 @@ class UserModel {
     this.weeklySchedule = const {},
     this.salonIds = const [],
     this.activeSalonId,
+    this.loyaltyPoints = 0,
   });
 
   UserModel copyWith({
@@ -125,6 +129,7 @@ class UserModel {
     Map<int, DaySchedule>? weeklySchedule,
     List<String>? salonIds,
     String? activeSalonId,
+    int? loyaltyPoints,
   }) {
     return UserModel(
       id: id ?? this.id,
@@ -147,6 +152,7 @@ class UserModel {
       weeklySchedule: weeklySchedule ?? this.weeklySchedule,
       salonIds: salonIds ?? this.salonIds,
       activeSalonId: activeSalonId ?? this.activeSalonId,
+      loyaltyPoints: loyaltyPoints ?? this.loyaltyPoints,
     );
   }
 
@@ -175,6 +181,7 @@ class UserModel {
         ),
       'salonIds': salonIds,
       'activeSalonId': activeSalonId,
+      'loyaltyPoints': loyaltyPoints,
     };
   }
 
@@ -187,13 +194,19 @@ class UserModel {
             .toList()
         : const <int>[];
 
-    final rawSalonIds = map['salonIds'];
-    final parsedSalonIds = rawSalonIds is List
-        ? rawSalonIds
-            .map((e) => e.toString().trim())
-            .where((e) => e.isNotEmpty)
-            .toList()
-        : const <String>[];
+    List<String> parsedSalonIds = const <String>[];
+    try {
+      if (map['salonIds'] is List) {
+        parsedSalonIds = List<String>.from(
+          (map['salonIds'] as List)
+              .where((e) => e != null)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty),
+        );
+      }
+    } catch (_) {
+      parsedSalonIds = const <String>[];
+    }
 
     final rawWeeklySchedule = map['weeklySchedule'];
     final Map<int, DaySchedule> parsedSchedule = {};
@@ -208,28 +221,44 @@ class UserModel {
       });
     }
 
+    DateTime parsedCreatedAt = DateTime.now();
+    try {
+      final rawCreatedAt = map['createdAt'];
+      if (rawCreatedAt != null) {
+        if (rawCreatedAt is DateTime) {
+          parsedCreatedAt = rawCreatedAt;
+        } else if (rawCreatedAt.runtimeType.toString().contains('Timestamp')) {
+          parsedCreatedAt = (rawCreatedAt as dynamic).toDate();
+        } else {
+          parsedCreatedAt =
+              DateTime.tryParse(rawCreatedAt.toString()) ?? DateTime.now();
+        }
+      }
+    } catch (_) {
+      parsedCreatedAt = DateTime.now();
+    }
+
+    final rawLoyalty = map['loyaltyPoints'];
+    final parsedLoyaltyPoints = rawLoyalty is num
+        ? rawLoyalty.toInt()
+        : int.tryParse(rawLoyalty?.toString() ?? '0') ?? 0;
+
     return UserModel(
-      id: map['id'] ?? '',
-      email: map['email'] ?? '',
-      role: map['role'] ?? 'client',
-      displayName: map['displayName'] ?? '',
-      createdAt: map['createdAt'] != null 
-          ? (map['createdAt'].runtimeType.toString() == 'Timestamp'
-              ? map['createdAt'].toDate()
-              : map['createdAt'] is DateTime 
-                  ? map['createdAt']
-                  : DateTime.tryParse(map['createdAt'].toString()) ?? DateTime.now())
-          : DateTime.now(),
-      isProfileComplete: map['isProfileComplete'] ?? false,
+      id: (map['id'] ?? '').toString(),
+      email: (map['email'] ?? '').toString(),
+      role: (map['role'] ?? 'client').toString(),
+      displayName: (map['displayName'] ?? '').toString(),
+      createdAt: parsedCreatedAt,
+      isProfileComplete: map['isProfileComplete'] == true,
       isPremium: map['isPremium'] == true ||
           map['isPremium']?.toString().toLowerCase() == 'true' ||
           map['isVip'] == true,
-      firstName: map['firstName'],
-      lastName: map['lastName'],
-      specialty: map['specialty'],
-      city: map['city'],
-      phoneNumber: map['phoneNumber'] ?? map['phone'],
-      description: map['description'] ?? map['bio'],
+      firstName: map['firstName']?.toString(),
+      lastName: map['lastName']?.toString(),
+      specialty: map['specialty']?.toString(),
+      city: map['city']?.toString(),
+      phoneNumber: (map['phoneNumber'] ?? map['phone'])?.toString(),
+      description: (map['description'] ?? map['bio'])?.toString(),
       openTime: (map['openTime']?.toString().trim().isNotEmpty == true)
           ? map['openTime'].toString().trim()
           : '09:00',
@@ -241,6 +270,7 @@ class UserModel {
       weeklySchedule: parsedSchedule,
       salonIds: parsedSalonIds,
       activeSalonId: map['activeSalonId']?.toString(),
+      loyaltyPoints: parsedLoyaltyPoints,
     );
   }
 

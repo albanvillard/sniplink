@@ -10,21 +10,33 @@ export '../providers/prestation_provider.dart';
 class ServiceSelectionScreen extends ConsumerWidget {
   final String? coiffeurId;
   final String? coiffeurName;
+  final String? salonOwnerId;
 
   const ServiceSelectionScreen({
     super.key,
     this.coiffeurId,
     this.coiffeurName,
+    this.salonOwnerId,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final targetId = coiffeurId?.trim() ?? '';
+    final fallbackOwnerId = salonOwnerId?.trim() ?? '';
 
-    // Écoute des prestations filtrées par l'ID du coiffeur (ou globales en fallback)
-    final prestationsAsync = targetId.isNotEmpty
+    // Écoute des prestations filtrées par l'ID du coiffeur (ou du propriétaire du salon en fallback)
+    final primaryAsync = targetId.isNotEmpty
         ? ref.watch(coiffeurServicesProvider(targetId))
         : ref.watch(prestationsProvider);
+
+    final prestationsAsync = primaryAsync.whenData((list) {
+      if (list.isNotEmpty ||
+          fallbackOwnerId.isEmpty ||
+          fallbackOwnerId == targetId) {
+        return list;
+      }
+      return ref.watch(coiffeurServicesProvider(fallbackOwnerId)).value ?? list;
+    });
 
     return Scaffold(
       backgroundColor: Colors.white,

@@ -8,7 +8,7 @@ class SalonModel {
   final String type; // 'independent' ou 'salon'
   final String ownerId;
   final List<String> staffIds;
-  final String inviteCode;
+  final String? inviteCode;
 
   SalonModel({
     required this.id,
@@ -17,7 +17,7 @@ class SalonModel {
     required this.type,
     required this.ownerId,
     List<String>? staffIds,
-    required this.inviteCode,
+    this.inviteCode,
   }) : staffIds = (staffIds != null && staffIds.isNotEmpty)
             ? staffIds
             : (ownerId.isNotEmpty ? [ownerId] : const []);
@@ -59,7 +59,7 @@ class SalonModel {
       'staffIds': staffIds.isNotEmpty
           ? staffIds
           : (ownerId.isNotEmpty ? [ownerId] : const <String>[]),
-      'inviteCode': inviteCode,
+      'inviteCode': type == 'salon' ? inviteCode : null,
     };
   }
 
@@ -80,6 +80,13 @@ class SalonModel {
     final rawType = (map['type'] ?? 'independent').toString().toLowerCase().trim();
     final normalizedType = rawType == 'salon' ? 'salon' : 'independent';
 
+    final rawInviteCode = map['inviteCode']?.toString().trim().toUpperCase();
+    final parsedInviteCode = (normalizedType == 'salon' &&
+            rawInviteCode != null &&
+            rawInviteCode.isNotEmpty)
+        ? rawInviteCode
+        : null;
+
     return SalonModel(
       id: (docId != null && docId.isNotEmpty)
           ? docId
@@ -89,7 +96,7 @@ class SalonModel {
       type: normalizedType,
       ownerId: ownerId,
       staffIds: parsedStaffIds,
-      inviteCode: (map['inviteCode'] ?? '').toString().trim().toUpperCase(),
+      inviteCode: parsedInviteCode,
     );
   }
 

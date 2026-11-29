@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../controllers/auth_controller.dart';
-import '../main_screen.dart';
-import 'pro_setup_screen.dart';
+import '../../repositories/auth_repository.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
   const RegisterScreen({super.key});
@@ -38,19 +37,16 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
             displayName: _nameController.text.trim(),
           );
 
+      ref.invalidate(userModelProvider);
+      try {
+        await ref.read(userModelProvider.future);
+      } catch (_) {}
+
       if (!mounted) return;
 
-      if (_selectedRole == 'pro') {
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const ProSetupScreen()),
-          (route) => false,
-        );
-      } else {
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const MainScreen()),
-          (route) => false,
-        );
-      }
+      // Retour à la racine (AuthWrapper dans main.dart) qui route automatiquement
+      // vers ProSetupScreen (si role == 'pro') ou MainScreen (si role == 'client').
+      Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

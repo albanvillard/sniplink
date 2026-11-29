@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/barber_provider.dart';
 import 'service_selection_screen.dart';
+import 'staff_selection_screen.dart';
 
 class FeedScreen extends ConsumerWidget {
   const FeedScreen({super.key});
@@ -72,19 +73,32 @@ class FeedScreen extends ConsumerWidget {
                   final isSalonType = salon.type == 'salon';
                   final badgeLabel = isSalonType ? 'Salon' : 'Indépendant';
                   final initial = name.isNotEmpty ? name[0].toUpperCase() : 'S';
-                  final targetCoiffeurId =
-                      salon.ownerId.isNotEmpty ? salon.ownerId : salon.id;
+                  final targetCoiffeurId = salon.staffIds.isNotEmpty
+                      ? salon.staffIds.first
+                      : (salon.ownerId.isNotEmpty ? salon.ownerId : salon.id);
 
                   void navigateToBooking() {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => ServiceSelectionScreen(
-                          coiffeurId: targetCoiffeurId,
-                          coiffeurName: name,
+                    if (salon.staffIds.length > 1) {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => StaffSelectionScreen(
+                            salon: salon,
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    } else {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => ServiceSelectionScreen(
+                            coiffeurId: targetCoiffeurId,
+                            coiffeurName: name,
+                            salonOwnerId: salon.ownerId,
+                          ),
+                        ),
+                      );
+                    }
                   }
 
                   return Container(
