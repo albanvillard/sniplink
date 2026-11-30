@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../controllers/auth_controller.dart';
 import '../../repositories/auth_repository.dart';
+import '../../widgets/avatar_widget.dart';
 import '../edit_profile_screen.dart';
 import '../legal_screen.dart';
 
@@ -91,23 +92,16 @@ class ClientProfileView extends ConsumerWidget {
               children: [
                 const SizedBox(height: 12),
 
-                // En-tête dynamique : Photo de profil & Nom
+                // En-tête dynamique : Photo de profil ronde & Nom
                 Center(
                   child: Column(
                     children: [
-                      CircleAvatar(
-                        radius: 48,
-                        backgroundColor: const Color(0xFFF2F2F4),
-                        backgroundImage: (photoUrl != null && photoUrl.isNotEmpty)
-                            ? NetworkImage(photoUrl)
-                            : null,
-                        child: (photoUrl == null || photoUrl.isEmpty)
-                            ? Icon(
-                                Icons.person,
-                                size: 48,
-                                color: Colors.grey.shade700,
-                              )
-                            : null,
+                      AvatarWidget(
+                        photoBase64: userModel?.photoBase64,
+                        fallbackImageUrl: photoUrl,
+                        initial: displayName,
+                        size: 96,
+                        isCircle: true,
                       ),
                       const SizedBox(height: 16),
                       Text(

@@ -309,8 +309,12 @@ class UserModel {
       city: map['city']?.toString(),
       phoneNumber: (map['phoneNumber'] ?? map['phone'])?.toString(),
       description: (map['description'] ?? map['bio'])?.toString(),
-      photoBase64: (map['photoBase64']?.toString().trim().isNotEmpty == true)
-          ? map['photoBase64'].toString().trim()
+      photoBase64: ((map['photoUrl'] ?? map['photoBase64'])
+                  ?.toString()
+                  .trim()
+                  .isNotEmpty ==
+              true)
+          ? (map['photoUrl'] ?? map['photoBase64']).toString().trim()
           : null,
       openTime: (map['openTime']?.toString().trim().isNotEmpty == true)
           ? map['openTime'].toString().trim()

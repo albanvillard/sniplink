@@ -204,12 +204,12 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                               Row(
                                 crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
-                                  // Photo / Initiale de l'établissement
+                                  // Photo / Initiale ronde 56x56 de l'établissement
                                   AvatarWidget(
                                     photoBase64: salon.photoBase64,
                                     initial: initial,
-                                    size: 48,
-                                    borderRadius: 12,
+                                    size: 56,
+                                    isCircle: true,
                                   ),
                                   const SizedBox(width: 14),
 

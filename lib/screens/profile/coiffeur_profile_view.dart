@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +9,7 @@ import '../../controllers/auth_controller.dart';
 import '../../models/salon_model.dart';
 import '../../providers/barber_provider.dart';
 import '../../repositories/auth_repository.dart';
+import '../../services/cloudinary_service.dart';
 import '../../widgets/avatar_widget.dart';
 import '../edit_profile_screen.dart';
 import '../legal_screen.dart';
@@ -39,24 +39,32 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
     try {
       final pickedFile = await ImagePicker().pickImage(
         source: ImageSource.gallery,
-        maxWidth: 400,
-        maxHeight: 400,
-        imageQuality: 60,
+        maxWidth: 1400,
+        maxHeight: 1400,
+        imageQuality: 85,
       );
       if (pickedFile == null) return;
 
       setState(() => _isUploadingPhoto = true);
 
       final bytes = await pickedFile.readAsBytes();
-      final base64String = base64Encode(bytes);
+      final filename = pickedFile.name.trim().isNotEmpty
+          ? pickedFile.name.trim()
+          : 'salon_cover.jpg';
 
-      if (base64String.length >= 500000) {
+      final uploadedUrl = await CloudinaryService.uploadMedia(
+        bytes,
+        filename,
+        isVideo: false,
+      );
+
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
         if (mounted) {
           setState(() => _isUploadingPhoto = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: const Text(
-                'Image trop volumineuse. Veuillez choisir une photo plus légère.',
+                'Échec de l\'envoi de la photo vers Cloudinary. Veuillez réessayer.',
               ),
               backgroundColor: Colors.red.shade800,
               behavior: SnackBarBehavior.floating,
@@ -68,16 +76,22 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
 
       final firestore = FirebaseFirestore.instance;
 
-      // 1. Sauvegarde dans users/{uid}
+      // 1. Sauvegarde de l'URL Cloudinary dans users/{uid}
       await firestore.collection('users').doc(currentUid).set(
-        {'photoBase64': base64String},
+        {
+          'photoUrl': uploadedUrl,
+          'photoBase64': uploadedUrl,
+        },
         SetOptions(merge: true),
       );
 
-      // 2. Sauvegarde dans salons/{activeSalonId} si un espace est actif
+      // 2. Sauvegarde de l'URL Cloudinary dans salons/{activeSalonId} si un espace est actif
       if (activeSalonId != null && activeSalonId.trim().isNotEmpty) {
         await firestore.collection('salons').doc(activeSalonId.trim()).set(
-          {'photoBase64': base64String},
+          {
+            'photoUrl': uploadedUrl,
+            'photoBase64': uploadedUrl,
+          },
           SetOptions(merge: true),
         );
       }
@@ -87,7 +101,7 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text(
-              'Photo mise à jour avec succès.',
+              'Photo haute définition mise à jour avec succès.',
               style: TextStyle(
                 color: Colors.white,
                 fontWeight: FontWeight.w600,

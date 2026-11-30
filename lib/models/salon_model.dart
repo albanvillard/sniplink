@@ -98,7 +98,8 @@ class SalonModel {
         ? rawInviteCode
         : null;
 
-    final rawPhoto = map['photoBase64']?.toString().trim();
+    final rawPhoto =
+        (map['photoUrl'] ?? map['photoBase64'])?.toString().trim();
     final parsedPhotoBase64 =
         (rawPhoto != null && rawPhoto.isNotEmpty) ? rawPhoto : null;
 

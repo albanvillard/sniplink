@@ -169,11 +169,11 @@ class StaffSelectionScreen extends ConsumerWidget {
                   // 1. OPTION "SANS PRÉFÉRENCE"
                   _buildChoiceCard(
                     leadingWidget: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
+                      width: 48,
+                      height: 48,
+                      decoration: const BoxDecoration(
                         color: Colors.black,
-                        borderRadius: BorderRadius.circular(12),
+                        shape: BoxShape.circle,
                       ),
                       child: const Icon(
                         Icons.auto_awesome_outlined,
@@ -228,8 +228,8 @@ class StaffSelectionScreen extends ConsumerWidget {
                         leadingWidget: AvatarWidget(
                           photoBase64: member.photoBase64,
                           initial: memberName,
-                          size: 44,
-                          borderRadius: 12,
+                          size: 48,
+                          isCircle: true,
                         ),
                         title: memberName,
                         subtitle: subtitle,

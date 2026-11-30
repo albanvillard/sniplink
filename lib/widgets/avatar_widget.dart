@@ -3,8 +3,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Widget réutilisable qui affiche une photo encodée en Base64 (`Image.memory(base64Decode(photoBase64), fit: BoxFit.cover)`)
-/// si elle est présente et valide, ou l'initiale sur fond gris clair en fallback.
+/// Widget réutilisable qui affiche un avatar strictement ROND (`BoxShape.circle` / `ClipOval`) :
+/// - Si `photoBase64` (ou `fallbackImageUrl`) est présent et valide : image en `BoxFit.cover` avec fine bordure grise (`Colors.grey.shade200`).
+/// - Sinon : cercle gris très clair (`Colors.grey.shade100`) avec l'initiale centrée en noir gras.
 class AvatarWidget extends StatelessWidget {
   final String? photoBase64;
   final String? fallbackImageUrl;
@@ -12,7 +13,7 @@ class AvatarWidget extends StatelessWidget {
   final double size;
   final bool isCircle;
   final double borderRadius;
-  final Color backgroundColor;
+  final Color? backgroundColor;
   final Color textColor;
 
   const AvatarWidget({
@@ -20,15 +21,36 @@ class AvatarWidget extends StatelessWidget {
     this.photoBase64,
     this.fallbackImageUrl,
     this.initial = 'S',
-    this.size = 48,
-    this.isCircle = false,
-    this.borderRadius = 12,
-    this.backgroundColor = const Color(0xFFF7F7F8),
+    this.size = 56,
+    this.isCircle = true,
+    this.borderRadius = 28,
+    this.backgroundColor,
     this.textColor = Colors.black,
   });
 
-  Uint8List? _decodeBase64Safely(String? rawBase64) {
+  static bool isHttpUrl(String? value) {
+    if (value == null) return false;
+    final trimmed = value.trim();
+    return trimmed.startsWith('http://') || trimmed.startsWith('https://');
+  }
+
+  /// Si l'URL est une URL Cloudinary (`/image/upload/`), injecte `f_auto,q_auto,w_$width` après `/upload/`
+  /// pour garantir une image nette et rapide à charger.
+  static String optimizeCloudinaryUrl(String rawUrl, {int width = 1200}) {
+    final trimmed = rawUrl.trim();
+    const marker = '/image/upload/';
+    if (trimmed.contains(marker) && !trimmed.contains('f_auto,q_auto')) {
+      return trimmed.replaceFirst(
+        marker,
+        '/image/upload/f_auto,q_auto,w_$width/',
+      );
+    }
+    return trimmed;
+  }
+
+  static Uint8List? decodeBase64Safely(String? rawBase64) {
     if (rawBase64 == null || rawBase64.trim().isEmpty) return null;
+    if (isHttpUrl(rawBase64)) return null;
     try {
       String cleaned = rawBase64.trim();
       if (cleaned.contains(',')) {
@@ -44,63 +66,56 @@ class AvatarWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final decodedBytes = _decodeBase64Safely(photoBase64);
     final displayInitial =
         initial.trim().isNotEmpty ? initial.trim()[0].toUpperCase() : 'S';
+    final effectiveBgColor = backgroundColor ?? Colors.grey.shade100;
+
+    final String? networkUrl = isHttpUrl(photoBase64)
+        ? optimizeCloudinaryUrl(photoBase64!, width: 400)
+        : (isHttpUrl(fallbackImageUrl)
+            ? optimizeCloudinaryUrl(fallbackImageUrl!, width: 400)
+            : null);
+    final decodedBytes =
+        networkUrl == null ? decodeBase64Safely(photoBase64) : null;
 
     Widget content;
-    if (decodedBytes != null) {
+    if (networkUrl != null) {
+      content = Image.network(
+        networkUrl,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, _, _) => _buildInitialFallback(displayInitial),
+      );
+    } else if (decodedBytes != null) {
       content = Image.memory(
         decodedBytes,
         width: size,
         height: size,
         fit: BoxFit.cover,
+        filterQuality: FilterQuality.high,
         gaplessPlayback: true,
-        errorBuilder: (_, _, _) => _buildInitialFallback(displayInitial),
-      );
-    } else if (fallbackImageUrl != null &&
-        fallbackImageUrl!.trim().isNotEmpty) {
-      content = Image.network(
-        fallbackImageUrl!.trim(),
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
         errorBuilder: (_, _, _) => _buildInitialFallback(displayInitial),
       );
     } else {
       content = _buildInitialFallback(displayInitial);
     }
 
-    if (isCircle) {
-      return Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          color: backgroundColor,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: Colors.grey.shade200,
-            width: 1.0,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: content,
-      );
-    }
-
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius: BorderRadius.circular(borderRadius),
+        color: effectiveBgColor,
+        shape: BoxShape.circle,
         border: Border.all(
           color: Colors.grey.shade200,
-          width: 0.8,
+          width: 1.0,
         ),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: content,
+      child: ClipOval(
+        child: content,
+      ),
     );
   }
 
@@ -137,7 +152,8 @@ class SalonSocialChips extends StatelessWidget {
       return Uri.tryParse(cleaned);
     }
 
-    final handle = cleaned.startsWith('@') ? cleaned.substring(1).trim() : cleaned;
+    final handle =
+        cleaned.startsWith('@') ? cleaned.substring(1).trim() : cleaned;
     if (handle.isEmpty) return null;
 
     switch (platform.toLowerCase().trim()) {
@@ -202,21 +218,20 @@ class SalonSocialChips extends StatelessWidget {
       spacing: 8,
       runSpacing: 8,
       children: entries.map((item) {
-        final handleDisplay = item.value.startsWith('@')
-            ? item.value
-            : '@${item.value}';
+        final handleDisplay =
+            item.value.startsWith('@') ? item.value : '@${item.value}';
 
         return InkWell(
           borderRadius: BorderRadius.circular(20),
           onTap: () => _openSocialLink(item.key, item.value),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
-              color: const Color(0xFFF7F7F8),
+              color: const Color(0xFFF4F4F6),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
                 color: Colors.grey.shade300,
-                width: 0.9,
+                width: 0.8,
               ),
             ),
             child: Row(
@@ -224,10 +239,10 @@ class SalonSocialChips extends StatelessWidget {
               children: [
                 Icon(
                   item.icon,
-                  size: 14,
+                  size: 13,
                   color: Colors.black,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 Text(
                   '${item.label} · $handleDisplay',
                   style: const TextStyle(
