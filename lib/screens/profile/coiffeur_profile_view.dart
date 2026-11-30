@@ -12,7 +12,9 @@ import '../../providers/barber_provider.dart';
 import '../../repositories/auth_repository.dart';
 import '../../widgets/avatar_widget.dart';
 import '../edit_profile_screen.dart';
+import '../legal_screen.dart';
 import '../manage_services_screen.dart';
+import '../pro_portfolio_screen.dart';
 import '../pro_reviews_screen.dart';
 import '../pro_social_links_screen.dart';
 import '../schedule_settings_screen.dart';
@@ -693,6 +695,35 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
                     Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
                     ListTile(
                       leading: const Icon(
+                        Icons.photo_library_outlined,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                      title: const Text(
+                        'Mon portfolio',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.grey.shade400,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const ProPortfolioScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: const Icon(
                         Icons.qr_code_2,
                         color: Colors.black,
                         size: 22,
@@ -817,6 +848,35 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
                     Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
                     ListTile(
                       leading: const Icon(
+                        Icons.gavel_outlined,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                      title: const Text(
+                        'Mentions légales & Confidentialité',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.grey.shade400,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const LegalScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: const Icon(
                         Icons.logout,
                         color: Colors.red,
                         size: 22,
@@ -835,6 +895,31 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
                         size: 20,
                       ),
                       onTap: () => _handleLogout(context),
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: Icon(
+                        Icons.delete_forever_outlined,
+                        color: Colors.red.shade700,
+                        size: 22,
+                      ),
+                      title: Text(
+                        'Supprimer mon compte',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.red.shade700,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.red.shade200,
+                        size: 20,
+                      ),
+                      onTap: () => AccountDeletionHelper.confirmAndDeleteAccount(
+                        context,
+                        ref,
+                      ),
                     ),
                   ],
                 ),

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/prestation_model.dart';
+import '../models/portfolio_item_model.dart';
 import '../models/review_model.dart';
 import '../providers/barber_provider.dart';
+import '../providers/portfolio_provider.dart';
 import '../providers/prestation_provider.dart';
 import '../providers/review_provider.dart';
 import '../widgets/avatar_widget.dart';
@@ -55,6 +57,10 @@ class _ServiceSelectionScreenState
         ? ref.watch(salonReviewsProvider(targetSalonId))
         : const AsyncValue<List<ReviewModel>>.data([]);
     final reviewsCount = reviewsAsync.value?.length ?? 0;
+
+    final portfolioAsync = targetSalonId.isNotEmpty
+        ? ref.watch(salonPortfolioProvider(targetSalonId))
+        : const AsyncValue<List<PortfolioItemModel>>.data([]);
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -136,7 +142,14 @@ class _ServiceSelectionScreenState
                             label: 'Prestations',
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _buildTabButton(
+                            tabKey: 'portfolio',
+                            label: 'Portfolio',
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _buildTabButton(
                             tabKey: 'reviews',
@@ -249,7 +262,63 @@ class _ServiceSelectionScreenState
                           );
                         },
                       )
-                    : reviewsAsync.when(
+                    : _selectedTab == 'portfolio'
+                        ? portfolioAsync.when(
+                            loading: () => const Center(
+                              child: CircularProgressIndicator(
+                                color: Colors.black,
+                                strokeWidth: 2,
+                              ),
+                            ),
+                            error: (error, _) => Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24.0),
+                                child: Text(
+                                  'Impossible de charger le portfolio.\n$error',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.grey.shade600,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            data: (items) {
+                              if (items.isEmpty) {
+                                return Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(32.0),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.photo_library_outlined,
+                                          size: 42,
+                                          color: Colors.grey.shade400,
+                                        ),
+                                        const SizedBox(height: 12),
+                                        Text(
+                                          'Aucune réalisation publiée pour le moment.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            color: Colors.grey.shade500,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }
+
+                              return PortfolioGridView(
+                                items: items,
+                                canDelete: false,
+                              );
+                            },
+                          )
+                        : reviewsAsync.when(
                         loading: () => const Center(
                           child: CircularProgressIndicator(
                             color: Colors.black,

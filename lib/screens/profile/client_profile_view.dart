@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../controllers/auth_controller.dart';
 import '../../repositories/auth_repository.dart';
 import '../edit_profile_screen.dart';
+import '../legal_screen.dart';
 
 class ClientProfileView extends ConsumerWidget {
   const ClientProfileView({super.key});
@@ -173,6 +174,35 @@ class ClientProfileView extends ConsumerWidget {
                     Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
                     ListTile(
                       leading: const Icon(
+                        Icons.gavel_outlined,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                      title: const Text(
+                        'Mentions légales & Confidentialité',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.grey.shade400,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const LegalScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: const Icon(
                         Icons.logout,
                         color: Colors.red,
                         size: 22,
@@ -191,6 +221,31 @@ class ClientProfileView extends ConsumerWidget {
                         size: 20,
                       ),
                       onTap: () => _handleLogout(context, ref),
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: Icon(
+                        Icons.delete_forever_outlined,
+                        color: Colors.red.shade700,
+                        size: 22,
+                      ),
+                      title: Text(
+                        'Supprimer mon compte',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.red.shade700,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.red.shade200,
+                        size: 20,
+                      ),
+                      onTap: () => AccountDeletionHelper.confirmAndDeleteAccount(
+                        context,
+                        ref,
+                      ),
                     ),
                   ],
                 ),

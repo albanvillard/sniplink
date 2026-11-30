@@ -82,6 +82,18 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     final phone = _phoneController.text.trim();
     final description = _descriptionController.text.trim();
 
+    if (name.isEmpty) {
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Le nom ne peut pas être vide.'),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+
     try {
       // 1. Mise à jour dans Firestore
       await FirebaseFirestore.instance.collection('users').doc(userId).update({
@@ -90,6 +102,22 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
         'phone': phone,
         'description': description,
       });
+
+      final activeSalonId = userModel?.activeSalonId?.trim() ?? '';
+      if (userModel?.isPro == true && activeSalonId.isNotEmpty) {
+        try {
+          final salonDoc = await FirebaseFirestore.instance
+              .collection('salons')
+              .doc(activeSalonId)
+              .get();
+          if (salonDoc.exists && salonDoc.data()?['ownerId'] == userId) {
+            await FirebaseFirestore.instance
+                .collection('salons')
+                .doc(activeSalonId)
+                .update({'name': name});
+          }
+        } catch (_) {}
+      }
 
       // 2. Mise à jour dans Firebase Auth (si connecté)
       try {

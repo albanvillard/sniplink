@@ -332,8 +332,12 @@ class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
 
     final name = _nameController.text.trim();
     final rawPrice = _priceController.text.trim().replaceAll(',', '.');
-    final price = double.tryParse(rawPrice) ?? 0.0;
-    final duration = int.tryParse(_durationController.text.trim()) ?? 30;
+    final price = double.tryParse(rawPrice);
+    final duration = int.tryParse(_durationController.text.trim());
+
+    if (name.isEmpty || price == null || price < 0 || duration == null || duration <= 0) {
+      return;
+    }
 
     setState(() => _isLoading = true);
 

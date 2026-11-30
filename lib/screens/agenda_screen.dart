@@ -2347,10 +2347,11 @@ class _LeaveReviewBottomSheetState
             ),
             const SizedBox(height: 24),
 
-            // Champ texte multiligne optionnel
+            // Champ texte multiligne optionnel (limité à 500 caractères)
             TextField(
               controller: _commentController,
               cursorColor: Colors.black,
+              maxLength: 500,
               maxLines: 4,
               minLines: 3,
               textCapitalization: TextCapitalization.sentences,

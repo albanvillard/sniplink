@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../models/user_model.dart';
+import '../utils/firebase_error_helper.dart';
 
 // --- PROVIDERS ---
 // On utilise Riverpod pour injecter les instances de Firebase,
@@ -112,11 +113,9 @@ class AuthRepository {
 
       return userCredential;
     } on FirebaseAuthException catch (e) {
-      // Tu peux personnaliser ce bloc pour remonter des erreurs spécifiques à l'UI
-      // ex: email-already-in-use, weak-password...
-      throw Exception(e.message ?? 'Une erreur est survenue lors de l\'inscription');
+      throw Exception(getFrenchAuthError(e));
     } catch (e) {
-      throw Exception(e.toString());
+      throw Exception('Une erreur est survenue. Veuillez réessayer.');
     }
   }
 
@@ -128,9 +127,9 @@ class AuthRepository {
         password: password,
       );
     } on FirebaseAuthException catch (e) {
-      throw Exception(e.message ?? 'Erreur lors de la connexion');
+      throw Exception(getFrenchAuthError(e));
     } catch (e) {
-      throw Exception(e.toString());
+      throw Exception('Une erreur est survenue. Veuillez réessayer.');
     }
   }
 
@@ -191,9 +190,9 @@ class AuthRepository {
 
       return userCredential;
     } on FirebaseAuthException catch (e) {
-      throw Exception(e.message ?? 'Erreur lors de la connexion Google');
+      throw Exception(getFrenchAuthError(e));
     } catch (e) {
-      throw Exception('Erreur Google Sign-In : ${e.toString()}');
+      throw Exception('Une erreur est survenue. Veuillez réessayer.');
     }
   }
 

@@ -6,6 +6,7 @@ import '../providers/barber_provider.dart';
 import '../providers/review_provider.dart';
 import '../repositories/auth_repository.dart';
 import '../widgets/avatar_widget.dart';
+import 'not_found_screen.dart';
 import 'service_selection_screen.dart';
 import 'staff_selection_screen.dart';
 
@@ -66,9 +67,21 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       if (doc.exists && doc.data() != null) {
         final salon = SalonModel.fromMap(doc.data()!, docId: doc.id);
         _navigateToSalonBooking(context, salon);
+      } else {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => const NotFoundScreen(),
+          ),
+        );
       }
     } catch (_) {
-      // Ignorer silencieusement si le salon n'existe plus
+      if (mounted) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => const NotFoundScreen(),
+          ),
+        );
+      }
     } finally {
       _isHandlingDeepLink = false;
     }

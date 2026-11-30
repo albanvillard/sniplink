@@ -9,6 +9,7 @@ import 'screens/auth/login_screen.dart';
 import 'screens/auth/onboarding_screen.dart';
 import 'screens/auth/pro_setup_screen.dart';
 import 'screens/main_screen.dart';
+import 'screens/not_found_screen.dart';
 import 'theme/app_theme.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
@@ -42,24 +43,15 @@ class MainApp extends ConsumerWidget {
       // TODO: VIP
       // theme: (user?.isPremium == true) ? vipTheme : lightTheme,
       theme: lightTheme,
+      onUnknownRoute: (settings) => MaterialPageRoute(
+        builder: (_) => const NotFoundScreen(),
+      ),
       home: authState.when(
         loading: () => const Scaffold(
           backgroundColor: Colors.white,
           body: Center(child: CircularProgressIndicator(color: Colors.black)),
         ),
-        error: (error, _) => Scaffold(
-          backgroundColor: Colors.white,
-          body: Padding(
-            padding: const EdgeInsets.all(32.0),
-            child: Center(
-              child: Text(
-                'Erreur Firebase :\n$error',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.red),
-              ),
-            ),
-          ),
-        ),
+        error: (_, _) => const LoginScreen(),
         data: (user) {
           if (user == null) {
             return const LoginScreen();
