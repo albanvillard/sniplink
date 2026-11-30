@@ -1,34 +1,25 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/realisation_model.dart';
 import 'auth_repository.dart';
 
-// Provider pour Firebase Storage
-final firebaseStorageProvider = Provider<FirebaseStorage>((ref) {
-  return FirebaseStorage.instance;
-});
-
-// Provider pour le RealisationRepository
+// Provider pour le RealisationRepository (100% Firestore / Base64, sans Firebase Storage)
 final realisationRepositoryProvider = Provider<RealisationRepository>((ref) {
   return RealisationRepository(
     firestore: ref.watch(firestoreProvider),
-    storage: ref.watch(firebaseStorageProvider),
   );
 });
 
 class RealisationRepository {
   final FirebaseFirestore _firestore;
-  final FirebaseStorage _storage;
 
   RealisationRepository({
     required FirebaseFirestore firestore,
-    required FirebaseStorage storage,
-  })  : _firestore = firestore,
-        _storage = storage;
+  }) : _firestore = firestore;
 
-  /// Upload une nouvelle réalisation
+  /// Enregistre une nouvelle réalisation dans Firestore (image encodée en Base64)
   Future<void> uploadRealisation({
     required Uint8List imageBytes,
     required String price,
@@ -40,16 +31,11 @@ class RealisationRepository {
       final docRef = _firestore.collection('realisations').doc();
       final realisationId = docRef.id;
 
-      // 2. Préparer le chemin dans Firebase Storage
-      final storageRef = _storage.ref().child('realisations').child('$realisationId.jpg');
+      // 2. Encoder l'image en Base64 (sans Firebase Storage)
+      final base64Image = base64Encode(imageBytes);
+      final imageUrl = 'data:image/jpeg;base64,$base64Image';
 
-      // 3. Uploader le fichier physique
-      await storageRef.putData(imageBytes);
-
-      // 4. Récupérer l'URL publique de téléchargement
-      final imageUrl = await storageRef.getDownloadURL();
-
-      // 5. Créer l'objet RealisationModel
+      // 3. Créer l'objet RealisationModel
       final newRealisation = RealisationModel(
         id: realisationId,
         coiffeurId: coiffeurId,
@@ -59,10 +45,10 @@ class RealisationRepository {
         createdAt: DateTime.now(),
       );
 
-      // 6. Sauvegarder dans Firestore
+      // 4. Sauvegarder dans Firestore
       await docRef.set(newRealisation.toMap());
     } catch (e) {
-      throw Exception("Erreur lors de l'upload de la réalisation : $e");
+      throw Exception("Erreur lors de l'enregistrement de la réalisation : $e");
     }
   }
 }

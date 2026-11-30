@@ -13,6 +13,7 @@ import '../../repositories/auth_repository.dart';
 import '../../widgets/avatar_widget.dart';
 import '../edit_profile_screen.dart';
 import '../manage_services_screen.dart';
+import '../pro_reviews_screen.dart';
 import '../pro_social_links_screen.dart';
 import '../schedule_settings_screen.dart';
 
@@ -742,6 +743,35 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
                           context,
                           MaterialPageRoute(
                             builder: (context) => const ProSocialLinksScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.star_border_rounded,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                      title: const Text(
+                        'Mes avis clients',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.grey.shade400,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const ProReviewsScreen(),
                           ),
                         );
                       },

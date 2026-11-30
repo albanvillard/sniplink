@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../models/appointment_model.dart';
 import '../models/prestation_model.dart';
+import '../models/review_model.dart';
 import '../providers/barber_provider.dart';
 import '../providers/booking_provider.dart';
+import '../providers/review_provider.dart';
 import '../repositories/auth_repository.dart';
 import '../utils/time_utils.dart';
 import 'schedule_settings_screen.dart';
@@ -420,14 +422,43 @@ class _ClientAgendaViewState extends ConsumerState<_ClientAgendaView> {
                   ),
                 ],
               ),
-              IconButton(
-                tooltip: 'Choisir une date',
-                icon: const Icon(
-                  Icons.calendar_today_outlined,
-                  color: Colors.black,
-                  size: 20,
-                ),
-                onPressed: () => _pickDate(selectedDate),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Jour précédent',
+                    onPressed: () {
+                      ref.read(agendaSelectedDateProvider.notifier).state =
+                          selectedDate.subtract(const Duration(days: 1));
+                    },
+                    icon: const Icon(
+                      Icons.chevron_left,
+                      color: Colors.black,
+                      size: 22,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Choisir une date',
+                    icon: const Icon(
+                      Icons.calendar_today_outlined,
+                      color: Colors.black,
+                      size: 20,
+                    ),
+                    onPressed: () => _pickDate(selectedDate),
+                  ),
+                  IconButton(
+                    tooltip: 'Jour suivant',
+                    onPressed: () {
+                      ref.read(agendaSelectedDateProvider.notifier).state =
+                          selectedDate.add(const Duration(days: 1));
+                    },
+                    icon: const Icon(
+                      Icons.chevron_right,
+                      color: Colors.black,
+                      size: 22,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -666,6 +697,25 @@ class _ClientAgendaViewState extends ConsumerState<_ClientAgendaView> {
                                 ),
                               ],
                             ),
+                            if (!isCancelled &&
+                                !_isAppointmentBlocked(appointment) &&
+                                (appointment.status.toLowerCase().trim() ==
+                                        'completed' ||
+                                    appointment.status.toLowerCase().trim() ==
+                                        'terminé' ||
+                                    appointment.date
+                                        .isBefore(DateTime.now()))) ...[
+                              const SizedBox(height: 14),
+                              Divider(
+                                height: 1,
+                                thickness: 0.5,
+                                color: Colors.grey.shade200,
+                              ),
+                              const SizedBox(height: 12),
+                              _AppointmentReviewSection(
+                                appointment: appointment,
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -1992,5 +2042,380 @@ class _PrestationLabel extends ConsumerWidget {
 
     final resolved = ref.watch(_serviceNameProvider(serviceId));
     return Text(resolved.value ?? 'Prestation', style: style);
+  }
+}
+
+/// Section d'action sur une carte de rendez-vous passé / terminé côté Client :
+/// affiche soit le bouton "Laisser un avis", soit le badge "Avis publié · ★ X".
+class _AppointmentReviewSection extends ConsumerWidget {
+  final AppointmentModel appointment;
+
+  const _AppointmentReviewSection({
+    required this.appointment,
+  });
+
+  void _openLeaveReviewBottomSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+        ),
+        child: _LeaveReviewBottomSheet(appointment: appointment),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final reviewAsync = ref.watch(appointmentReviewProvider(appointment.id));
+
+    return reviewAsync.when(
+      loading: () => const SizedBox(
+        height: 28,
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              color: Colors.black,
+              strokeWidth: 1.5,
+            ),
+          ),
+        ),
+      ),
+      error: (_, _) => const SizedBox.shrink(),
+      data: (existingReview) {
+        if (existingReview != null) {
+          return Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF4F4F6),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: Colors.grey.shade300,
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.check_circle_outline,
+                      size: 14,
+                      color: Colors.black,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Avis publié · ★ ${existingReview.rating}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.black,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+
+        return SizedBox(
+          width: double.infinity,
+          height: 40,
+          child: OutlinedButton.icon(
+            onPressed: () => _openLeaveReviewBottomSheet(context),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.black,
+              side: const BorderSide(color: Colors.black, width: 1.1),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            icon: const Icon(
+              Icons.star_border_rounded,
+              size: 18,
+              color: Colors.black,
+            ),
+            label: const Text(
+              'Laisser un avis',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Colors.black,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// BottomSheet minimaliste permettant au Client de noter (1 à 5 étoiles) et commenter son RDV.
+class _LeaveReviewBottomSheet extends ConsumerStatefulWidget {
+  final AppointmentModel appointment;
+
+  const _LeaveReviewBottomSheet({
+    required this.appointment,
+  });
+
+  @override
+  ConsumerState<_LeaveReviewBottomSheet> createState() =>
+      _LeaveReviewBottomSheetState();
+}
+
+class _LeaveReviewBottomSheetState
+    extends ConsumerState<_LeaveReviewBottomSheet> {
+  final TextEditingController _commentController = TextEditingController();
+  int _selectedRating = 5;
+  bool _isSubmitting = false;
+
+  @override
+  void dispose() {
+    _commentController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitReview() async {
+    if (_isSubmitting) return;
+    FocusScope.of(context).unfocus();
+
+    setState(() => _isSubmitting = true);
+
+    try {
+      final firestore = FirebaseFirestore.instance;
+      final userModel = ref.read(userModelProvider).value;
+      final currentUser = FirebaseAuth.instance.currentUser;
+
+      final clientId = widget.appointment.clientId.trim().isNotEmpty
+          ? widget.appointment.clientId.trim()
+          : (userModel?.id ?? currentUser?.uid ?? '');
+
+      final fullName =
+          '${userModel?.firstName ?? ''} ${userModel?.lastName ?? ''}'.trim();
+      final clientName =
+          (widget.appointment.clientName?.trim().isNotEmpty == true)
+              ? widget.appointment.clientName!.trim()
+              : (userModel != null && userModel.displayName.trim().isNotEmpty
+                  ? userModel.displayName.trim()
+                  : (fullName.isNotEmpty
+                      ? fullName
+                      : (currentUser?.displayName?.trim().isNotEmpty == true
+                          ? currentUser!.displayName!.trim()
+                          : 'Client vérifié')));
+
+      String resolvedSalonId = widget.appointment.salonId.trim();
+      if (resolvedSalonId.isEmpty &&
+          widget.appointment.coiffeurId.trim().isNotEmpty) {
+        // Fallback pour les anciens RDV sans salonId : recherche du salon du coiffeur
+        final salonSnap = await firestore
+            .collection('salons')
+            .where('ownerId', isEqualTo: widget.appointment.coiffeurId.trim())
+            .limit(1)
+            .get();
+        if (salonSnap.docs.isNotEmpty) {
+          resolvedSalonId = salonSnap.docs.first.id;
+        }
+      }
+
+      final reviewId = widget.appointment.id;
+      final review = ReviewModel(
+        id: reviewId,
+        salonId: resolvedSalonId,
+        coiffeurId: widget.appointment.coiffeurId,
+        clientId: clientId,
+        clientName: clientName,
+        appointmentId: reviewId,
+        rating: _selectedRating,
+        comment: _commentController.text.trim(),
+        createdAt: DateTime.now(),
+      );
+
+      // Enregistre dans `reviews` avec l'ID égal à `appointment.id` pour empêcher tout doublon
+      await firestore.collection('reviews').doc(reviewId).set(review.toMap());
+
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Merci ! Votre avis a été publié.',
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          backgroundColor: Colors.black,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Erreur lors de la publication de l\'avis : $e'),
+          backgroundColor: Colors.red.shade800,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final salonName = widget.appointment.coiffeurName.trim().isNotEmpty
+        ? widget.appointment.coiffeurName.trim()
+        : 'Votre rendez-vous';
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 22),
+            const Text(
+              'Laisser un avis',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: Colors.black,
+                letterSpacing: -0.5,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              salonName,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14,
+                color: Colors.grey.shade600,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // 5 étoiles interactives (noir mat quand sélectionnées, gris clair sinon)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: List.generate(5, (index) {
+                final starNumber = index + 1;
+                final isSelected = starNumber <= _selectedRating;
+                return GestureDetector(
+                  onTap: () => setState(() => _selectedRating = starNumber),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Icon(
+                      isSelected
+                          ? Icons.star_rounded
+                          : Icons.star_border_rounded,
+                      size: 38,
+                      color: isSelected ? Colors.black : Colors.grey.shade300,
+                    ),
+                  ),
+                );
+              }),
+            ),
+            const SizedBox(height: 24),
+
+            // Champ texte multiligne optionnel
+            TextField(
+              controller: _commentController,
+              cursorColor: Colors.black,
+              maxLines: 4,
+              minLines: 3,
+              textCapitalization: TextCapitalization.sentences,
+              style: const TextStyle(
+                fontSize: 14,
+                color: Colors.black,
+                fontWeight: FontWeight.w500,
+              ),
+              decoration: InputDecoration(
+                hintText: 'Partagez votre expérience...',
+                hintStyle: TextStyle(
+                  color: Colors.grey.shade400,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w400,
+                ),
+                filled: true,
+                fillColor: const Color(0xFFF7F7F8),
+                contentPadding: const EdgeInsets.all(16),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: Colors.grey.shade200, width: 1),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Colors.black, width: 1.4),
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            // Bouton noir "Publier l'avis"
+            SizedBox(
+              height: 52,
+              child: ElevatedButton(
+                onPressed: _isSubmitting ? null : _submitReview,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.black,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: _isSubmitting
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Text(
+                        'Publier l\'avis',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

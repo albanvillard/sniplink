@@ -120,6 +120,31 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
       minute,
     );
 
+    // Double sécurité : vérifie une dernière fois que le créneau n'est pas déjà passé
+    if (!exactDateTime.isAfter(DateTime.now())) {
+      setState(() {
+        _selectedTimeSlot = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Ce créneau n\'est plus disponible',
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          backgroundColor: Colors.red.shade800,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _isSubmitting = true;
     });
@@ -260,7 +285,7 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
     );
     final barberAsync = ref.watch(barberProvider(effectiveCoiffeurId));
     final barber = barberAsync.value;
-    final availableSlots = generateTimeSlotsForDay(
+    final rawSlots = generateTimeSlotsForDay(
       date: normalizedDate,
       duration: barber?.slotDuration ?? 30,
       weeklySchedule: barber?.scheduleForSalon(effectiveSalonId),
@@ -268,6 +293,27 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
       defaultCloseTime: barber?.closeTime ?? '19:00',
       defaultClosedDays: barber?.closedDays ?? const [],
     );
+
+    final now = DateTime.now();
+    final isToday = _isSameDay(normalizedDate, now);
+    final cutoffTime = now.add(const Duration(minutes: 15));
+
+    final availableSlots = isToday
+        ? rawSlots.where((slot) {
+            final parts = slot.split(':');
+            final hour = parts.isNotEmpty ? int.tryParse(parts[0]) ?? 0 : 0;
+            final minute =
+                parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
+            final slotDateTime = DateTime(
+              normalizedDate.year,
+              normalizedDate.month,
+              normalizedDate.day,
+              hour,
+              minute,
+            );
+            return slotDateTime.isAfter(cutoffTime);
+          }).toList()
+        : rawSlots;
 
     final bookedSlotsAsync = ref.watch(
       bookedSlotsProvider(
@@ -491,7 +537,9 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 48),
                       child: Center(
                         child: Text(
-                          'Salon fermé ce jour',
+                          (isToday && rawSlots.isNotEmpty)
+                              ? 'Plus aucun créneau disponible aujourd\'hui'
+                              : 'Salon fermé ce jour',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 15,

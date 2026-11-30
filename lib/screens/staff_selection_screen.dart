@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/salon_model.dart';
 import '../models/user_model.dart';
+import '../providers/review_provider.dart';
 import '../widgets/avatar_widget.dart';
 import 'service_selection_screen.dart';
 
@@ -153,8 +154,14 @@ class StaffSelectionScreen extends ConsumerWidget {
                       color: Colors.grey.shade600,
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      SalonRatingBadge(salonId: salon.id),
+                    ],
+                  ),
                   if (salon.socialLinks.isNotEmpty) ...[
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     SalonSocialChips(socialLinks: salon.socialLinks),
                   ],
                   const SizedBox(height: 24),

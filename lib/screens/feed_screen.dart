@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/salon_model.dart';
 import '../providers/barber_provider.dart';
+import '../providers/review_provider.dart';
 import '../repositories/auth_repository.dart';
 import '../widgets/avatar_widget.dart';
 import 'service_selection_screen.dart';
@@ -248,7 +249,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                                             ),
                                           ],
                                         ),
-                                        const SizedBox(height: 4),
+                                        const SizedBox(height: 6),
                                         Row(
                                           children: [
                                             Icon(
@@ -268,6 +269,11 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                               ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            SalonRatingBadge(
+                                              salonId: salon.id,
+                                              compact: true,
                                             ),
                                           ],
                                         ),
