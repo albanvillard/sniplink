@@ -7,6 +7,7 @@ import '../models/prestation_model.dart';
 import '../providers/barber_provider.dart';
 import '../providers/booking_provider.dart';
 import '../repositories/auth_repository.dart';
+import '../utils/appointment_utils.dart';
 import '../utils/time_utils.dart';
 
 class SlotSelectionScreen extends ConsumerStatefulWidget {
@@ -156,6 +157,8 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
               rescheduleApp.id,
               exactDateTime,
               _selectedTimeSlot!,
+              coiffeurId: rescheduleApp.coiffeurId,
+              durationMinutes: getDurationMinutes(widget.prestation),
             );
 
         if (!mounted) return;
@@ -219,6 +222,7 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
         coiffeurName: widget.coiffeurName ?? 'Sniplink Studio',
         salonId: effectiveSalonId,
         price: widget.prestation.price,
+        durationMinutes: getDurationMinutes(widget.prestation),
         date: exactDateTime,
         timeSlot: _selectedTimeSlot!,
         status: 'pending',
@@ -315,15 +319,38 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
           }).toList()
         : rawSlots;
 
-    final bookedSlotsAsync = ref.watch(
-      bookedSlotsProvider(
+    final blockingAppointmentsAsync = ref.watch(
+      coiffeurDayBlockingAppointmentsProvider(
         (date: normalizedDate, coiffeurId: effectiveCoiffeurId),
       ),
     );
-    final bookedSlots = bookedSlotsAsync.value ?? const <String>[];
+    final blockingAppointments =
+        blockingAppointmentsAsync.value ?? const <AppointmentModel>[];
+    final serviceDurationMins = getDurationMinutes(widget.prestation);
+    final excludeId = widget.appointmentToReschedule?.id;
+
+    bool isSlotBlocked(String slot) {
+      final slotStart = combineDateAndSlot(normalizedDate, slot);
+      final slotEnd = slotStart.add(Duration(minutes: serviceDurationMins));
+      for (final other in blockingAppointments) {
+        if (excludeId != null && other.id == excludeId) continue;
+        final existingStart = getStartTime(other);
+        final existingEnd = getEndTime(other);
+        if (hasTimeOverlap(
+          newStart: slotStart,
+          newEnd: slotEnd,
+          existingStart: existingStart,
+          existingEnd: existingEnd,
+        )) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     final hasValidSelection = _selectedTimeSlot != null &&
         availableSlots.contains(_selectedTimeSlot) &&
-        !bookedSlots.contains(_selectedTimeSlot);
+        !isSlotBlocked(_selectedTimeSlot!);
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -520,7 +547,8 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
                           letterSpacing: 1.1,
                         ),
                       ),
-                      if (bookedSlotsAsync.isLoading || barberAsync.isLoading)
+                      if (blockingAppointmentsAsync.isLoading ||
+                          barberAsync.isLoading)
                         const SizedBox(
                           width: 14,
                           height: 14,
@@ -556,7 +584,7 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
                       children: availableSlots.asMap().entries.map((entry) {
                         final index = entry.key;
                         final slot = entry.value;
-                        final isBooked = bookedSlots.contains(slot);
+                        final isBooked = isSlotBlocked(slot);
                         final isSelected =
                             !isBooked && _selectedTimeSlot == slot;
                         final effectiveWidth =

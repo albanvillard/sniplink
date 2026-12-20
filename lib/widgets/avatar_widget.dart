@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../utils/cloudinary_helper.dart';
 
 /// Widget réutilisable qui affiche un avatar strictement ROND (`BoxShape.circle` / `ClipOval`) :
 /// - Si `photoBase64` (ou `fallbackImageUrl`) est présent et valide : image en `BoxFit.cover` avec fine bordure grise (`Colors.grey.shade200`).
@@ -36,16 +37,11 @@ class AvatarWidget extends StatelessWidget {
 
   /// Si l'URL est une URL Cloudinary (`/image/upload/`), injecte `f_auto,q_auto,w_$width` après `/upload/`
   /// pour garantir une image nette et rapide à charger.
-  static String optimizeCloudinaryUrl(String rawUrl, {int width = 1200}) {
-    final trimmed = rawUrl.trim();
-    const marker = '/image/upload/';
-    if (trimmed.contains(marker) && !trimmed.contains('f_auto,q_auto')) {
-      return trimmed.replaceFirst(
-        marker,
-        '/image/upload/f_auto,q_auto,w_$width/',
-      );
-    }
-    return trimmed;
+  static String optimizeCloudinaryUrl(String rawUrl, {int width = 1000}) {
+    return CloudinaryHelper.transform(
+      rawUrl,
+      transformation: 'f_auto,q_auto,w_$width',
+    );
   }
 
   static Uint8List? decodeBase64Safely(String? rawBase64) {
@@ -71,9 +67,9 @@ class AvatarWidget extends StatelessWidget {
     final effectiveBgColor = backgroundColor ?? Colors.grey.shade100;
 
     final String? networkUrl = isHttpUrl(photoBase64)
-        ? optimizeCloudinaryUrl(photoBase64!, width: 400)
+        ? CloudinaryHelper.avatarUrl(photoBase64!)
         : (isHttpUrl(fallbackImageUrl)
-            ? optimizeCloudinaryUrl(fallbackImageUrl!, width: 400)
+            ? CloudinaryHelper.avatarUrl(fallbackImageUrl!)
             : null);
     final decodedBytes =
         networkUrl == null ? decodeBase64Safely(photoBase64) : null;

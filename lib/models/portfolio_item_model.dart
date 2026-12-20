@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../utils/cloudinary_helper.dart';
 
 class PortfolioItemModel {
   final String id;
@@ -21,15 +22,18 @@ class PortfolioItemModel {
 
   bool get isVideo => mediaType.toLowerCase().trim() == 'video';
 
-  /// Génère une miniature JPEG Cloudinary pour les vidéos afin d'afficher un aperçu dans la grille 3 colonnes.
+  /// Génère une miniature allégée Cloudinary (`f_auto,q_auto,w_500`) pour les photos et vidéos
+  /// afin d'afficher un aperçu ultra-rapide dans la grille 3 colonnes.
   String get thumbnailUrl {
-    if (!isVideo) return url;
     final cleanUrl = url.trim();
-    final dotIndex = cleanUrl.lastIndexOf('.');
-    if (dotIndex != -1 && dotIndex > cleanUrl.lastIndexOf('/')) {
-      return '${cleanUrl.substring(0, dotIndex)}.jpg';
+    if (!isVideo) {
+      return CloudinaryHelper.portfolioThumbUrl(cleanUrl);
     }
-    return cleanUrl;
+    final dotIndex = cleanUrl.lastIndexOf('.');
+    final jpgUrl = (dotIndex != -1 && dotIndex > cleanUrl.lastIndexOf('/'))
+        ? '${cleanUrl.substring(0, dotIndex)}.jpg'
+        : cleanUrl;
+    return CloudinaryHelper.portfolioThumbUrl(jpgUrl);
   }
 
   PortfolioItemModel copyWith({

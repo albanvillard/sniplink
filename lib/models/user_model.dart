@@ -180,6 +180,7 @@ class UserModel {
       'email': email,
       'role': role,
       'displayName': displayName,
+      'phone': phoneNumber ?? '',
       'createdAt': createdAt,
       'isProfileComplete': isProfileComplete,
       'isPremium': isPremium,
@@ -293,41 +294,54 @@ class UserModel {
         ? rawLoyalty.toInt()
         : int.tryParse(rawLoyalty?.toString() ?? '0') ?? 0;
 
+    final rawRole = (map['role'] ?? '').toString().trim();
+    final rawDisplayName =
+        (map['displayName'] ?? map['name'] ?? '').toString().trim();
+    final rawPhone = (map['phone'] ?? map['phoneNumber'])?.toString().trim();
+    final rawSlotDuration = map['slotDuration'];
+    final parsedSlotDuration = rawSlotDuration is num
+        ? rawSlotDuration.toInt()
+        : (int.tryParse(rawSlotDuration?.toString() ?? '') ?? 30);
+    final rawOpenTime = map['openTime']?.toString().trim();
+    final rawCloseTime = map['closeTime']?.toString().trim();
+    final rawPhoto =
+        (map['photoUrl'] ?? map['photoBase64'])?.toString().trim();
+    final rawActiveSalonId = map['activeSalonId']?.toString().trim();
+
     return UserModel(
-      id: (map['id'] ?? '').toString(),
-      email: (map['email'] ?? '').toString(),
-      role: (map['role'] ?? 'client').toString(),
-      displayName: (map['displayName'] ?? '').toString(),
+      id: (map['id'] ?? map['uid'] ?? '').toString().trim(),
+      email: (map['email'] ?? '').toString().trim(),
+      role: rawRole,
+      displayName: rawDisplayName,
       createdAt: parsedCreatedAt,
-      isProfileComplete: map['isProfileComplete'] == true,
+      isProfileComplete: map['isProfileComplete'] == true ||
+          (rawRole.isNotEmpty && rawDisplayName.isNotEmpty),
       isPremium: map['isPremium'] == true ||
           map['isPremium']?.toString().toLowerCase() == 'true' ||
           map['isVip'] == true,
-      firstName: map['firstName']?.toString(),
-      lastName: map['lastName']?.toString(),
-      specialty: map['specialty']?.toString(),
-      city: map['city']?.toString(),
-      phoneNumber: (map['phoneNumber'] ?? map['phone'])?.toString(),
-      description: (map['description'] ?? map['bio'])?.toString(),
-      photoBase64: ((map['photoUrl'] ?? map['photoBase64'])
-                  ?.toString()
-                  .trim()
-                  .isNotEmpty ==
-              true)
-          ? (map['photoUrl'] ?? map['photoBase64']).toString().trim()
-          : null,
-      openTime: (map['openTime']?.toString().trim().isNotEmpty == true)
-          ? map['openTime'].toString().trim()
-          : '09:00',
-      closeTime: (map['closeTime']?.toString().trim().isNotEmpty == true)
-          ? map['closeTime'].toString().trim()
+      firstName: map['firstName']?.toString().trim(),
+      lastName: map['lastName']?.toString().trim(),
+      specialty: map['specialty']?.toString().trim(),
+      city: map['city']?.toString().trim(),
+      phoneNumber:
+          (rawPhone != null && rawPhone.isNotEmpty) ? rawPhone : null,
+      description: (map['description'] ?? map['bio'])?.toString().trim(),
+      photoBase64:
+          (rawPhoto != null && rawPhoto.isNotEmpty) ? rawPhoto : null,
+      openTime:
+          (rawOpenTime != null && rawOpenTime.isNotEmpty) ? rawOpenTime : '09:00',
+      closeTime: (rawCloseTime != null && rawCloseTime.isNotEmpty)
+          ? rawCloseTime
           : '19:00',
-      slotDuration: (map['slotDuration'] as num?)?.toInt() ?? 30,
+      slotDuration: parsedSlotDuration > 0 ? parsedSlotDuration : 30,
       closedDays: parsedClosedDays,
       weeklySchedule: parsedSchedule,
       schedulesBySalon: parsedSchedulesBySalon,
       salonIds: parsedSalonIds,
-      activeSalonId: map['activeSalonId']?.toString(),
+      activeSalonId:
+          (rawActiveSalonId != null && rawActiveSalonId.isNotEmpty)
+              ? rawActiveSalonId
+              : null,
       loyaltyPoints: parsedLoyaltyPoints,
     );
   }

@@ -9,7 +9,7 @@ final authControllerProvider = AsyncNotifierProvider<AuthController, User?>(() {
 });
 
 /// L'AuthController agit comme le lien entre l'UI et le Repository.
-/// Il expose un état asynchrone (AsyncValue<User?>) qui peut être :
+/// Il expose un état asynchrone (`AsyncValue<User?>`) qui peut être :
 /// - .data() : connecté (User) ou déconnecté (null)
 /// - .loading() : requête en cours
 /// - .error() : erreur rencontrée
@@ -45,14 +45,11 @@ class AuthController extends AsyncNotifier<User?> {
 
   /// Appelle la méthode signIn du repository
   Future<void> signIn(String email, String password) async {
-    // On passe l'état en mode chargement pour afficher un spinner dans l'UI
     state = const AsyncValue.loading();
     try {
-      await _authRepository.signIn(email, password);
-      // Remarque : Pas besoin de faire `state = AsyncValue.data(...)` ici
-      // car notre Stream de build() détectera le succès et mettra à jour l'état tout seul.
+      final credential = await _authRepository.signIn(email, password);
+      state = AsyncValue.data(credential.user ?? _authRepository.currentUser);
     } catch (e, st) {
-      // En cas d'erreur, on repasse l'état en erreur
       state = AsyncValue.error(e, st);
     }
   }
@@ -66,12 +63,13 @@ class AuthController extends AsyncNotifier<User?> {
   }) async {
     state = const AsyncValue.loading();
     try {
-      await _authRepository.signUp(
+      final credential = await _authRepository.signUp(
         email,
         password,
         role,
         displayName: displayName,
       );
+      state = AsyncValue.data(credential.user ?? _authRepository.currentUser);
     } catch (e, st) {
       state = AsyncValue.error(e, st);
       rethrow;
@@ -83,10 +81,7 @@ class AuthController extends AsyncNotifier<User?> {
     state = const AsyncValue.loading();
     try {
       final credential = await _authRepository.signInWithGoogle();
-      if (credential == null) {
-        // Annulation par l'utilisateur : on remet l'état de l'utilisateur actuel
-        state = AsyncValue.data(_authRepository.currentUser);
-      }
+      state = AsyncValue.data(credential?.user ?? _authRepository.currentUser);
     } catch (e, st) {
       state = AsyncValue.error(e, st);
     }
@@ -97,6 +92,7 @@ class AuthController extends AsyncNotifier<User?> {
     state = const AsyncValue.loading();
     try {
       await _authRepository.signOut();
+      state = const AsyncValue.data(null);
     } catch (e, st) {
       state = AsyncValue.error(e, st);
     }

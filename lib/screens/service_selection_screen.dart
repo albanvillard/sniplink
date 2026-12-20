@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../models/portfolio_item_model.dart';
 import '../models/prestation_model.dart';
-import '../models/review_model.dart';
 import '../providers/barber_provider.dart';
 import '../providers/portfolio_provider.dart';
 import '../providers/prestation_provider.dart';
 import '../providers/review_provider.dart';
+import '../utils/cloudinary_helper.dart';
 import '../widgets/avatar_widget.dart';
+import '../widgets/skeleton_placeholders.dart';
 import 'slot_selection_screen.dart';
 
 export '../models/prestation_model.dart';
@@ -37,6 +37,7 @@ class _ServiceSelectionScreenState
     extends ConsumerState<ServiceSelectionScreen> {
   // 'services' ("Prestations"), 'portfolio' ("Portfolio") ou 'reviews' ("Avis")
   String _selectedTab = 'services';
+  bool _hasOpenedReviewsTab = false;
 
   String _buildShareLink(String salonId) {
     final base = Uri.base;
@@ -93,29 +94,18 @@ class _ServiceSelectionScreenState
 
     final rawCoverPhoto = salon?.photoBase64;
     final coverNetworkUrl = AvatarWidget.isHttpUrl(rawCoverPhoto)
-        ? AvatarWidget.optimizeCloudinaryUrl(rawCoverPhoto!, width: 1200)
+        ? CloudinaryHelper.salonCoverUrl(rawCoverPhoto!)
         : null;
     final coverBytes = coverNetworkUrl == null
         ? AvatarWidget.decodeBase64Safely(rawCoverPhoto)
         : null;
 
-    // Prestations filtrées par salonId
+    // Prestations filtrées strictement par salonId (ou coiffeurId), jamais la collection entière
     final prestationsAsync = targetSalonId.isNotEmpty
         ? ref.watch(salonServicesProvider(targetSalonId))
         : (targetId.isNotEmpty
             ? ref.watch(coiffeurServicesProvider(targetId))
-            : ref.watch(prestationsProvider));
-
-    // Avis du salon
-    final reviewsAsync = targetSalonId.isNotEmpty
-        ? ref.watch(salonReviewsProvider(targetSalonId))
-        : const AsyncValue<List<ReviewModel>>.data([]);
-    final reviewsCount = reviewsAsync.value?.length ?? 0;
-
-    // Portfolio du salon
-    final portfolioAsync = targetSalonId.isNotEmpty
-        ? ref.watch(salonPortfolioProvider(targetSalonId))
-        : const AsyncValue<List<PortfolioItemModel>>.data([]);
+            : const AsyncValue<List<PrestationModel>>.data([]));
 
     final isDesktop = MediaQuery.of(context).size.width > 600;
 
@@ -296,14 +286,47 @@ class _ServiceSelectionScreenState
                             ),
                             const SizedBox(height: 12),
 
-                            // Ligne 2 : Note moyenne (★ 5.0 (1 avis) ou Nouveau), Ville avec icône localisation & Réseaux sociaux
+                            // Ligne 2 : Note / accès rapide Avis, Ville avec icône localisation & Réseaux sociaux
                             Wrap(
                               spacing: 12,
                               runSpacing: 8,
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 if (targetSalonId.isNotEmpty)
-                                  SalonRatingBadge(salonId: targetSalonId),
+                                  _hasOpenedReviewsTab
+                                      ? SalonRatingBadge(salonId: targetSalonId)
+                                      : GestureDetector(
+                                          onTap: () {
+                                            setState(() {
+                                              _selectedTab = 'reviews';
+                                              _hasOpenedReviewsTab = true;
+                                            });
+                                          },
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 4,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFF4F4F6),
+                                              borderRadius:
+                                                  BorderRadius.circular(20),
+                                              border: Border.all(
+                                                color: Colors.grey.shade300,
+                                                width: 0.8,
+                                              ),
+                                            ),
+                                            child: const Text(
+                                              '★ Voir les avis',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                                color: Colors.black,
+                                                letterSpacing: -0.1,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
                                 if (displayCity.isNotEmpty)
                                   Row(
                                     mainAxisSize: MainAxisSize.min,
@@ -359,9 +382,7 @@ class _ServiceSelectionScreenState
                             const SizedBox(width: 28),
                             _buildUnderlineTab(
                               tabKey: 'reviews',
-                              label: reviewsCount > 0
-                                  ? 'Avis ($reviewsCount)'
-                                  : 'Avis',
+                              label: 'Avis',
                             ),
                           ],
                         ),
@@ -370,14 +391,12 @@ class _ServiceSelectionScreenState
                   ),
                 ),
 
-                // 4. CONTENU DE L'ONGLET SÉLECTIONNÉ
+                // 4. CONTENU DE L'ONGLET SÉLECTIONNÉ (Portfolio et Avis chargés uniquement au clic)
                 SliverToBoxAdapter(
                   child: _buildTabBody(
                     context: context,
                     targetSalonId: targetSalonId,
                     prestationsAsync: prestationsAsync,
-                    portfolioAsync: portfolioAsync,
-                    reviewsAsync: reviewsAsync,
                   ),
                 ),
               ],
@@ -461,7 +480,12 @@ class _ServiceSelectionScreenState
     final isSelected = _selectedTab == tabKey;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _selectedTab = tabKey),
+      onTap: () => setState(() {
+        _selectedTab = tabKey;
+        if (tabKey == 'reviews') {
+          _hasOpenedReviewsTab = true;
+        }
+      }),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -495,20 +519,10 @@ class _ServiceSelectionScreenState
     required BuildContext context,
     required String targetSalonId,
     required AsyncValue<List<PrestationModel>> prestationsAsync,
-    required AsyncValue<List<PortfolioItemModel>> portfolioAsync,
-    required AsyncValue<List<ReviewModel>> reviewsAsync,
   }) {
     if (_selectedTab == 'services') {
       return prestationsAsync.when(
-        loading: () => const Padding(
-          padding: EdgeInsets.symmetric(vertical: 64),
-          child: Center(
-            child: CircularProgressIndicator(
-              color: Colors.black,
-              strokeWidth: 2,
-            ),
-          ),
-        ),
+        loading: () => const PrestationsSkeletonList(),
         error: (error, _) => Padding(
           padding: const EdgeInsets.all(32.0),
           child: Center(
@@ -561,14 +575,14 @@ class _ServiceSelectionScreenState
                 key: ValueKey(prestation.id),
                 tween: Tween<double>(begin: 0.0, end: 1.0),
                 duration: Duration(
-                  milliseconds: 400 + (index * 40).clamp(0, 300),
+                  milliseconds: 300 + (index * 30).clamp(0, 200),
                 ),
                 curve: Curves.easeOutCubic,
                 builder: (context, value, child) {
                   return Opacity(
                     opacity: value,
                     child: Transform.translate(
-                      offset: Offset(0, (1.0 - value) * 16.0),
+                      offset: Offset(0, (1.0 - value) * 12.0),
                       child: child,
                     ),
                   );
@@ -598,84 +612,130 @@ class _ServiceSelectionScreenState
     }
 
     if (_selectedTab == 'portfolio') {
-      return portfolioAsync.when(
-        loading: () => const Padding(
-          padding: EdgeInsets.symmetric(vertical: 64),
-          child: Center(
-            child: CircularProgressIndicator(
-              color: Colors.black,
-              strokeWidth: 2,
-            ),
-          ),
-        ),
-        error: (error, _) => Padding(
-          padding: const EdgeInsets.all(32.0),
-          child: Center(
-            child: Text(
-              'Impossible de charger le portfolio.\n$error',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Colors.grey.shade600,
-                fontSize: 14,
-              ),
-            ),
-          ),
-        ),
-        data: (items) {
-          if (items.isEmpty) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 32,
-                vertical: 64,
-              ),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.photo_library_outlined,
-                      size: 42,
-                      color: Colors.grey.shade400,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Aucune réalisation publiée pour le moment.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 15,
-                        color: Colors.grey.shade500,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }
+      return _SalonPortfolioTab(salonId: targetSalonId);
+    }
 
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
-            child: PortfolioGridView(
-              items: items,
-              canDelete: false,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
+    return _SalonReviewsTab(salonId: targetSalonId);
+  }
+}
+
+/// Onglet Portfolio chargé paresseusement (uniquement lorsque l'utilisateur clique sur "Portfolio").
+class _SalonPortfolioTab extends ConsumerWidget {
+  final String salonId;
+
+  const _SalonPortfolioTab({required this.salonId});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (salonId.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 64),
+        child: Center(
+          child: Text(
+            'Aucune réalisation publiée pour le moment.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15,
+              color: Colors.grey.shade500,
+              fontWeight: FontWeight.w500,
             ),
-          );
-        },
+          ),
+        ),
       );
     }
 
-    return reviewsAsync.when(
-      loading: () => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 64),
+    final portfolioAsync = ref.watch(salonPortfolioProvider(salonId));
+
+    return portfolioAsync.when(
+      loading: () => const PortfolioSkeletonGrid(),
+      error: (error, _) => Padding(
+        padding: const EdgeInsets.all(32.0),
         child: Center(
-          child: CircularProgressIndicator(
-            color: Colors.black,
-            strokeWidth: 2,
+          child: Text(
+            'Impossible de charger le portfolio.\n$error',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Colors.grey.shade600,
+              fontSize: 14,
+            ),
           ),
         ),
       ),
+      data: (items) {
+        if (items.isEmpty) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 32,
+              vertical: 64,
+            ),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.photo_library_outlined,
+                    size: 42,
+                    color: Colors.grey.shade400,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Aucune réalisation publiée pour le moment.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: Colors.grey.shade500,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
+          child: PortfolioGridView(
+            items: items,
+            canDelete: false,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Onglet Avis chargé paresseusement (uniquement lorsque l'utilisateur clique sur "Avis").
+class _SalonReviewsTab extends ConsumerWidget {
+  final String salonId;
+
+  const _SalonReviewsTab({required this.salonId});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (salonId.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 64),
+        child: Center(
+          child: Text(
+            'Aucun avis client pour le moment.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15,
+              color: Colors.grey.shade500,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final reviewsAsync = ref.watch(salonReviewsProvider(salonId));
+
+    return reviewsAsync.when(
+      loading: () => const ReviewsSkeletonList(),
       error: (error, _) => Padding(
         padding: const EdgeInsets.all(32.0),
         child: Center(

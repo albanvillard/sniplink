@@ -5,9 +5,11 @@ import '../models/salon_model.dart';
 import '../models/user_model.dart';
 import '../providers/review_provider.dart';
 import '../widgets/avatar_widget.dart';
+import '../widgets/skeleton_placeholders.dart';
 import 'service_selection_screen.dart';
 
-/// Provider qui récupère la liste des profils UserModel à partir d'une liste d'UIDs (staffIds).
+/// Provider qui récupère EN PARALLÈLE (`Future.wait`) la liste des profils UserModel
+/// à partir d'une liste d'UIDs (staffIds).
 final salonStaffUsersProvider =
     FutureProvider.family<List<UserModel>, String>((ref, staffKey) async {
   final ids = staffKey
@@ -18,33 +20,28 @@ final salonStaffUsersProvider =
   if (ids.isEmpty) return const <UserModel>[];
 
   final firestore = FirebaseFirestore.instance;
-  final List<UserModel> result = [];
-
-  for (final uid in ids) {
-    try {
-      final doc = await firestore.collection('users').doc(uid).get();
-      if (doc.exists && doc.data() != null) {
-        result.add(
-          UserModel.fromMap({
+  final users = await Future.wait(
+    ids.map((uid) async {
+      try {
+        final doc = await firestore.collection('users').doc(uid).get();
+        if (doc.exists && doc.data() != null) {
+          return UserModel.fromMap({
             ...doc.data()!,
             'id': doc.id,
-          }),
-        );
-      } else {
-        result.add(
-          UserModel(
-            id: uid,
-            email: '',
-            role: 'pro',
-            displayName: 'Coiffeur',
-            createdAt: DateTime.now(),
-          ),
-        );
-      }
-    } catch (_) {}
-  }
+          });
+        }
+      } catch (_) {}
+      return UserModel(
+        id: uid,
+        email: '',
+        role: 'pro',
+        displayName: 'Coiffeur',
+        createdAt: DateTime.now(),
+      );
+    }),
+  );
 
-  return result;
+  return users;
 });
 
 class StaffSelectionScreen extends ConsumerWidget {
@@ -108,12 +105,7 @@ class StaffSelectionScreen extends ConsumerWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
           child: staffAsync.when(
-            loading: () => const Center(
-              child: CircularProgressIndicator(
-                color: Colors.black,
-                strokeWidth: 2,
-              ),
-            ),
+            loading: () => const StaffSkeletonList(),
             error: (error, _) => Center(
               child: Padding(
                 padding: const EdgeInsets.all(24.0),

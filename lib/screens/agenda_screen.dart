@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -8,8 +10,10 @@ import '../models/prestation_model.dart';
 import '../models/review_model.dart';
 import '../providers/barber_provider.dart';
 import '../providers/booking_provider.dart';
+import '../providers/prestation_provider.dart';
 import '../providers/review_provider.dart';
 import '../repositories/auth_repository.dart';
+import '../utils/appointment_utils.dart';
 import '../utils/time_utils.dart';
 import 'schedule_settings_screen.dart';
 import 'slot_selection_screen.dart';
@@ -23,18 +27,43 @@ bool _isAppointmentBlocked(AppointmentModel appointment) {
   return appointment.status.toLowerCase().trim() == 'blocked';
 }
 
-String _statusLabel(String status) {
+String _normalizeStatusKey(String status) {
   switch (status.toLowerCase().trim()) {
+    case 'confirmed':
+    case 'confirmé':
+      return 'confirmed';
+    case 'completed':
+    case 'terminé':
+    case 'termine':
+      return 'completed';
+    case 'absent':
+    case 'no_show':
+    case 'noshow':
+      return 'absent';
+    case 'cancelled':
+    case 'annulé':
+    case 'annule':
+      return 'cancelled';
+    case 'blocked':
+      return 'blocked';
+    default:
+      return 'pending';
+  }
+}
+
+String _statusLabel(String status) {
+  switch (_normalizeStatusKey(status)) {
     case 'blocked':
       return 'Pause';
     case 'cancelled':
-    case 'annulé':
       return 'Annulé';
     case 'confirmed':
-    case 'confirmé':
       return 'Confirmé';
+    case 'completed':
+      return 'Terminé';
+    case 'absent':
+      return 'Absent';
     case 'pending':
-    case 'en attente':
     default:
       return 'En attente';
   }
@@ -137,12 +166,6 @@ final agendaAppointmentsProvider = StreamProvider<List<AppointmentModel>>((ref) 
       });
     }).toList();
 
-    for (final appt in allAppointments) {
-      print(
-        '[AGENDA DEBUG] RDV date: ${appt.date} | selectedDate: $selectedDate | Match: ${appt.date.year == selectedDate.year && appt.date.month == selectedDate.month && appt.date.day == selectedDate.day}',
-      );
-    }
-
     final appointments = allAppointments
         .where((appt) =>
             appt.date.year == selectedDate.year &&
@@ -214,11 +237,16 @@ const List<String> _defaultTimeBlocks = [
 
 final _clientNameProvider =
     FutureProvider.family<String, String>((ref, clientId) async {
-  if (clientId.isEmpty) return 'Client';
+  final cleanId = clientId.trim();
+  final upperId = cleanId.toUpperCase();
+  // Ne jamais interroger users/{clientId} pour un RDV manuel ('MANUAL') ou une pause ('ADMIN')
+  if (cleanId.isEmpty || upperId == 'MANUAL' || upperId == 'ADMIN') {
+    return 'Client de passage';
+  }
   try {
     final doc = await FirebaseFirestore.instance
         .collection('users')
-        .doc(clientId)
+        .doc(cleanId)
         .get();
     if (doc.exists && doc.data() != null) {
       final data = doc.data()!;
@@ -235,7 +263,7 @@ final _clientNameProvider =
       if (email.isNotEmpty) return email;
     }
   } catch (_) {}
-  final shortId = clientId.length > 5 ? clientId.substring(0, 5) : clientId;
+  final shortId = cleanId.length > 5 ? cleanId.substring(0, 5) : cleanId;
   return 'Client #$shortId';
 });
 
@@ -744,17 +772,38 @@ class _CoiffeurAgendaView extends ConsumerStatefulWidget {
 }
 
 class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
+  static const double _slotHeight30Min = 64.0;
+  static const double _pixelsPerMinute = _slotHeight30Min / 30.0;
+  static const double _timeColumnWidth = 54.0;
+  static const Color _nowCoralColor = Color(0xFFE5484D);
+
   late final List<DateTime> _daysStrip;
+  DateTime _now = DateTime.now();
+  Timer? _clockTimer;
 
   @override
   void initState() {
     super.initState();
     final now = DateTime.now();
+    _now = now;
     final today = DateTime(now.year, now.month, now.day);
     _daysStrip = List.generate(
       14,
       (index) => today.add(Duration(days: index)),
     );
+    _clockTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) {
+        setState(() {
+          _now = DateTime.now();
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _pickDate(DateTime currentDate) async {
@@ -789,6 +838,87 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
     return value[0].toUpperCase() + value.substring(1);
   }
 
+  int _slotStringToMinutes(String slot) {
+    final parts = slot.trim().split(':');
+    final h = parts.isNotEmpty ? int.tryParse(parts[0]) ?? 9 : 9;
+    final m = parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
+    return h * 60 + m;
+  }
+
+  bool _isSlotCoveredByAppointment(
+    DateTime slotStart,
+    DateTime slotEnd,
+    List<AppointmentModel> activeAppointments,
+  ) {
+    for (final app in activeAppointments) {
+      final appStart = getStartTime(app);
+      final appEnd = getEndTime(app);
+      if (hasTimeOverlap(
+        newStart: slotStart,
+        newEnd: slotEnd,
+        existingStart: appStart,
+        existingEnd: appEnd,
+      )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _blockSingleSlot({
+    required DateTime selectedDate,
+    required String slot,
+    required String targetCoiffeurId,
+  }) async {
+    final userModel = ref.read(userModelProvider).value;
+    final activeSalon = ref.read(activeSalonProvider);
+    final activeSalonId =
+        (userModel?.activeSalonId?.trim().isNotEmpty == true)
+            ? userModel!.activeSalonId!.trim()
+            : (activeSalon?.id.trim() ?? '');
+    try {
+      await ref.read(bookingProvider.notifier).blockTimeSlot(
+            selectedDate,
+            slot,
+            targetCoiffeurId,
+            salonId: activeSalonId,
+            durationMinutes: 30,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Pause bloquée à $slot.',
+            style: const TextStyle(color: Colors.white),
+          ),
+          backgroundColor: Colors.black,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final cleanMsg = e.toString().replaceFirst('Exception:', '').trim();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cleanMsg.isNotEmpty ? cleanMsg : 'Impossible de bloquer ce créneau.',
+            style: const TextStyle(color: Colors.white),
+          ),
+          backgroundColor: Colors.red.shade800,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    }
+  }
+
   void _showBlockSlotBottomSheet(
     DateTime selectedDate,
     List<String> timelineSlots,
@@ -800,10 +930,9 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
         ? widget.coiffeurId
         : (userModel?.id.isNotEmpty == true ? userModel!.id : authUid);
 
-    final occupiedSlots = dayAppointments
+    final activeAppointments = dayAppointments
         .where((app) => !_isAppointmentCancelled(app))
-        .map((app) => app.timeSlot.trim())
-        .toSet();
+        .toList();
 
     final formattedDate = _capitalizeLocal(
       DateFormat('EEEE d MMMM', 'fr_FR').format(selectedDate),
@@ -865,55 +994,30 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
                       spacing: 10,
                       runSpacing: 10,
                       children: timelineSlots.map((slot) {
-                        final isOccupied = occupiedSlots.contains(slot);
-                        final itemWidth =
-                            (MediaQuery.of(sheetContext).size.width - 48 - 30) /
-                                4;
+                        final slotStart =
+                            combineDateAndSlot(selectedDate, slot);
+                        final slotEnd =
+                            slotStart.add(const Duration(minutes: 30));
+                        final isOccupied = _isSlotCoveredByAppointment(
+                          slotStart,
+                          slotEnd,
+                          activeAppointments,
+                        );
+                        final effectiveW = MediaQuery.of(sheetContext)
+                            .size
+                            .width
+                            .clamp(0.0, 600.0);
+                        final itemWidth = (effectiveW - 48 - 30) / 4;
 
                         return GestureDetector(
                           onTap: isOccupied
                               ? null
                               : () async {
                                   Navigator.of(sheetContext).pop();
-                                  final userModel =
-                                      ref.read(userModelProvider).value;
-                                  final activeSalon =
-                                      ref.read(activeSalonProvider);
-                                  final activeSalonId = (userModel
-                                              ?.activeSalonId
-                                              ?.trim()
-                                              .isNotEmpty ==
-                                          true)
-                                      ? userModel!.activeSalonId!.trim()
-                                      : (activeSalon?.id.trim() ?? '');
-                                  await ref
-                                      .read(bookingProvider.notifier)
-                                      .blockTimeSlot(
-                                        selectedDate,
-                                        slot,
-                                        targetCoiffeurId,
-                                        salonId: activeSalonId,
-                                      );
-                                  if (!mounted) return;
-                                  final state = ref.read(bookingProvider);
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        state.hasError
-                                            ? 'Erreur : ${state.error}'
-                                            : 'Pause bloquée à $slot.',
-                                        style: const TextStyle(
-                                            color: Colors.white),
-                                      ),
-                                      backgroundColor: state.hasError
-                                          ? Colors.red.shade800
-                                          : Colors.black,
-                                      behavior: SnackBarBehavior.floating,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      margin: const EdgeInsets.all(16),
-                                    ),
+                                  await _blockSingleSlot(
+                                    selectedDate: selectedDate,
+                                    slot: slot,
+                                    targetCoiffeurId: targetCoiffeurId,
                                   );
                                 },
                           child: Container(
@@ -956,6 +1060,314 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
     );
   }
 
+  /// Construit la mini barre de résumé du jour (`X RDV · XhXX · XX €` + fine barre de progression).
+  Widget _buildDaySummaryBar(
+    List<AppointmentModel> dayAppointments,
+    DateTime selectedDate,
+  ) {
+    final activeClientAppointments = dayAppointments
+        .where(
+          (app) =>
+              !_isAppointmentCancelled(app) && !_isAppointmentBlocked(app),
+        )
+        .toList();
+
+    final count = activeClientAppointments.length;
+    final totalMinutes = activeClientAppointments.fold<int>(
+      0,
+      (acc, app) => acc + getDurationMinutes(app),
+    );
+    final totalPrice = activeClientAppointments.fold<double>(
+      0.0,
+      (acc, app) => acc + app.price,
+    );
+
+    final doneCount = activeClientAppointments.where((app) {
+      final end = getEndTime(app);
+      return isCompletedStatus(app.status) || !end.isAfter(_now);
+    }).length;
+    final progress = count > 0 ? (doneCount / count).clamp(0.0, 1.0) : 0.0;
+
+    final durationLabel = totalMinutes == 0
+        ? '0h'
+        : (totalMinutes >= 60
+            ? '${totalMinutes ~/ 60}h${(totalMinutes % 60).toString().padLeft(2, '0')}'
+            : '$totalMinutes min');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '$count RDV  ·  $durationLabel  ·  ${_formatAppointmentPrice(totalPrice)}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.black87,
+                  letterSpacing: -0.1,
+                ),
+              ),
+              if (count > 0)
+                Text(
+                  '$doneCount/$count',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.grey.shade500,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(2),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 3.5,
+              backgroundColor: Colors.grey.shade200,
+              valueColor: const AlwaysStoppedAnimation<Color>(Colors.black),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Construit la légende compacte horizontale si plusieurs prestations distinctes apparaissent dans la journée.
+  Widget _buildServiceLegend(
+    List<AppointmentModel> dayAppointments,
+    Map<String, PrestationModel> servicesById,
+    Map<String, PrestationModel> servicesByName,
+  ) {
+    final Map<String, ({String label, Color color})> legendItems = {};
+
+    for (final app in dayAppointments) {
+      if (_isAppointmentCancelled(app) || _isAppointmentBlocked(app)) continue;
+      final label = (app.serviceName?.trim().isNotEmpty == true)
+          ? app.serviceName!.trim()
+          : (servicesById[app.serviceId?.trim() ?? '']?.name ?? 'Prestation');
+      final key = label.toLowerCase().trim();
+      if (!legendItems.containsKey(key)) {
+        final color = ServiceColorPalette.resolveForAppointment(
+          serviceId: app.serviceId,
+          serviceName: label,
+          servicesById: servicesById,
+          servicesByName: servicesByName,
+        );
+        legendItems[key] = (label: label, color: color);
+      }
+    }
+
+    if (legendItems.length < 2) return const SizedBox.shrink();
+
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.only(bottom: 6),
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        scrollDirection: Axis.horizontal,
+        itemCount: legendItems.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 14),
+        itemBuilder: (context, index) {
+          final item = legendItems.values.elementAt(index);
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: item.color,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                item.label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.grey.shade700,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// Bandeau discret affiché en haut de la grille si l'heure actuelle précède le premier créneau affiché.
+  Widget _buildPreTimelineNowBanner({
+    required List<AppointmentModel> dayAppointments,
+  }) {
+    final upcoming = dayAppointments
+        .where(
+          (app) =>
+              !_isAppointmentCancelled(app) &&
+              !_isAppointmentBlocked(app) &&
+              getStartTime(app).isAfter(_now),
+        )
+        .toList()
+      ..sort((a, b) => getStartTime(a).compareTo(getStartTime(b)));
+
+    String subtitle = 'Aucun RDV à venir aujourd\'hui';
+    if (upcoming.isNotEmpty) {
+      final diff = getStartTime(upcoming.first).difference(_now);
+      final totalMins = math.max(1, diff.inMinutes);
+      if (totalMins >= 60) {
+        final h = totalMins ~/ 60;
+        final m = totalMins % 60;
+        subtitle = m == 0
+            ? 'Prochain RDV dans ${h}h'
+            : 'Prochain RDV dans ${h}h${m.toString().padLeft(2, '0')}';
+      } else {
+        subtitle = 'Prochain RDV dans $totalMins min';
+      }
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(24, 10, 24, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: _nowCoralColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: _nowCoralColor.withValues(alpha: 0.25),
+          width: 0.9,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: const BoxDecoration(
+              color: _nowCoralColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            formatHourMinute(_now),
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: _nowCoralColor,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.grey.shade800,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Calcule les colonnes visuelles uniquement si deux cartes se chevauchent (ex: RDV annulé + RDV repris).
+  Map<String, ({int column, int totalColumns})> _computeVisualColumns(
+    List<AppointmentModel> items,
+  ) {
+    final sorted = List<AppointmentModel>.from(items)
+      ..sort((a, b) => getStartTime(a).compareTo(getStartTime(b)));
+
+    final result = <String, ({int column, int totalColumns})>{};
+    final List<List<AppointmentModel>> clusters = [];
+
+    for (final app in sorted) {
+      final start = getStartTime(app);
+      final end = getEndTime(app);
+
+      bool placed = false;
+      for (final cluster in clusters) {
+        final clusterOverlaps = cluster.any((other) {
+          return hasTimeOverlap(
+            newStart: start,
+            newEnd: end,
+            existingStart: getStartTime(other),
+            existingEnd: getEndTime(other),
+          );
+        });
+        if (clusterOverlaps) {
+          cluster.add(app);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        clusters.add([app]);
+      }
+    }
+
+    for (final cluster in clusters) {
+      final List<DateTime> colEndTimes = [];
+      final Map<String, int> assignedCol = {};
+      for (final app in cluster) {
+        final start = getStartTime(app);
+        final end = getEndTime(app);
+        int chosen = -1;
+        for (int c = 0; c < colEndTimes.length; c++) {
+          if (!colEndTimes[c].isAfter(start)) {
+            chosen = c;
+            colEndTimes[c] = end;
+            break;
+          }
+        }
+        if (chosen == -1) {
+          chosen = colEndTimes.length;
+          colEndTimes.add(end);
+        }
+        assignedCol[app.id] = chosen;
+      }
+      final totalCols = math.max(1, colEndTimes.length);
+      for (final app in cluster) {
+        result[app.id] = (
+          column: assignedCol[app.id] ?? 0,
+          totalColumns: totalCols,
+        );
+      }
+    }
+
+    return result;
+  }
+
+  void _openCreateManualAppointmentSheet({
+    required DateTime initialDate,
+    String? initialTimeSlot,
+    required String coiffeurId,
+    required String salonId,
+  }) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+        ),
+        child: _CreateManualAppointmentBottomSheet(
+          initialDate: initialDate,
+          initialTimeSlot: initialTimeSlot,
+          coiffeurId: coiffeurId,
+          salonId: salonId,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final selectedDate = ref.watch(agendaSelectedDateProvider);
@@ -965,11 +1377,33 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
         (userModel?.activeSalonId?.trim().isNotEmpty == true)
             ? userModel!.activeSalonId!.trim()
             : (activeSalon?.id.trim() ?? '');
+    final authUid = FirebaseAuth.instance.currentUser?.uid ??
+        ref.watch(authStateChangesProvider).value?.uid ??
+        '';
+    final effectiveCoiffeurId = widget.coiffeurId.isNotEmpty
+        ? widget.coiffeurId
+        : (userModel?.id.isNotEmpty == true ? userModel!.id : authUid);
+
     final appointmentsAsync = ref.watch(agendaAppointmentsProvider);
+
+    // Prestations du salon pour la résolution des couleurs
+    final servicesList = (activeSalonId.isNotEmpty
+            ? ref.watch(salonServicesProvider(activeSalonId)).value
+            : ref.watch(coiffeurServicesProvider(effectiveCoiffeurId)).value) ??
+        const <PrestationModel>[];
+    final servicesById = <String, PrestationModel>{
+      for (final s in servicesList) s.id: s,
+    };
+    final servicesByName = <String, PrestationModel>{
+      for (final s in servicesList) s.name.toLowerCase().trim(): s,
+    };
 
     final formattedSelectedDay = _capitalize(
       DateFormat('EEEE d MMMM', 'fr_FR').format(selectedDate),
     );
+    final isToday = isSameDay(selectedDate, _now);
+    final todayStart = DateTime(_now.year, _now.month, _now.day);
+    final isPastDay = selectedDate.isBefore(todayStart);
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -979,13 +1413,15 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
           final baseBlocks = userModel != null && userModel.isPro
               ? generateTimeSlotsForDay(
                   date: selectedDate,
-                  duration: userModel.slotDuration,
+                  duration: 30,
                   weeklySchedule: userModel.scheduleForSalon(activeSalonId),
                   defaultOpenTime: userModel.openTime,
                   defaultCloseTime: userModel.closeTime,
                   defaultClosedDays: userModel.closedDays,
                 )
-              : (ref.read(coiffeurTimeBlocksProvider(widget.coiffeurId)).value ??
+              : (ref
+                      .read(coiffeurTimeBlocksProvider(widget.coiffeurId))
+                      .value ??
                   _defaultTimeBlocks);
           final timelineSlots = <String>{
             ...baseBlocks,
@@ -994,7 +1430,11 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
                 .where((slot) => slot.isNotEmpty),
           }.toList()
             ..sort();
-          _showBlockSlotBottomSheet(selectedDate, timelineSlots, dayAppointments);
+          _showBlockSlotBottomSheet(
+            selectedDate,
+            timelineSlots,
+            dayAppointments,
+          );
         },
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
@@ -1003,354 +1443,625 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
         child: const Icon(Icons.pause_rounded),
       ),
       body: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // En haut : sélecteur pour changer de jour
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 16, 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Planning du jour',
-                      style: TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.black,
-                        letterSpacing: -0.6,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      formattedSelectedDay,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: Colors.grey.shade600,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: 'Jour précédent',
-                    onPressed: () {
-                      ref.read(agendaSelectedDateProvider.notifier).state =
-                          selectedDate.subtract(const Duration(days: 1));
-                    },
-                    icon: const Icon(
-                      Icons.chevron_left,
-                      color: Colors.black,
-                      size: 22,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Choisir une date',
-                    onPressed: () => _pickDate(selectedDate),
-                    icon: const Icon(
-                      Icons.calendar_today_outlined,
-                      color: Colors.black,
-                      size: 19,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Jour suivant',
-                    onPressed: () {
-                      ref.read(agendaSelectedDateProvider.notifier).state =
-                          selectedDate.add(const Duration(days: 1));
-                    },
-                    icon: const Icon(
-                      Icons.chevron_right,
-                      color: Colors.black,
-                      size: 22,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Horaires du salon',
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const ScheduleSettingsScreen(),
-                        ),
-                      );
-                    },
-                    icon: const Icon(
-                      Icons.settings_outlined,
-                      color: Colors.black,
-                      size: 20,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        SizedBox(
-          height: 76,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            scrollDirection: Axis.horizontal,
-            itemCount: _daysStrip.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final day = _daysStrip[index];
-              final isSelected = isSameDay(day, selectedDate);
-              final dayShort = DateFormat('EEE', 'fr_FR')
-                  .format(day)
-                  .replaceAll('.', '')
-                  .toUpperCase();
-
-              return GestureDetector(
-                onTap: () {
-                  ref.read(agendaSelectedDateProvider.notifier).state = day;
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  width: 56,
-                  decoration: BoxDecoration(
-                    color: isSelected ? Colors.black : Colors.white,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: isSelected ? Colors.black : Colors.grey.shade200,
-                    ),
-                  ),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // En haut : titre + navigation jour
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 16, 16, 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
                   child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        dayShort,
+                      const Text(
+                        'Planning du jour',
                         style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isSelected
-                              ? Colors.grey.shade400
-                              : Colors.grey.shade500,
+                          fontSize: 24,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.black,
+                          letterSpacing: -0.6,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
                       Text(
-                        '${day.day}',
+                        formattedSelectedDay,
                         style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: isSelected ? Colors.white : Colors.black,
+                          fontSize: 14,
+                          color: Colors.grey.shade600,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ],
                   ),
                 ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 16),
-        Divider(height: 1, thickness: 0.5, color: Colors.grey.shade200),
-
-        // En dessous : timeline chronologique basée sur les time_blocks écoutée via Riverpod
-        Expanded(
-          child: appointmentsAsync.when(
-            loading: () => const Center(
-              child: CircularProgressIndicator(
-                color: Colors.black,
-                strokeWidth: 2,
-              ),
-            ),
-            error: (error, _) => Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24.0),
-                child: Text(
-                  'Impossible de charger l\'agenda.\n$error',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey.shade600),
-                ),
-              ),
-            ),
-            data: (dayAppointments) {
-              final baseBlocks = userModel != null && userModel.isPro
-                  ? generateTimeSlotsForDay(
-                      date: selectedDate,
-                      duration: userModel.slotDuration,
-                      weeklySchedule:
-                          userModel.scheduleForSalon(activeSalonId),
-                      defaultOpenTime: userModel.openTime,
-                      defaultCloseTime: userModel.closeTime,
-                      defaultClosedDays: userModel.closedDays,
-                    )
-                  : (ref.watch(coiffeurTimeBlocksProvider(widget.coiffeurId)).value ??
-                      _defaultTimeBlocks);
-              final timelineSlots = <String>{
-                ...baseBlocks,
-                ...dayAppointments
-                    .map((app) => app.timeSlot.trim())
-                    .where((slot) => slot.isNotEmpty),
-              }.toList()
-                ..sort();
-
-              if (timelineSlots.isEmpty) {
-                return Center(
-                  child: Text(
-                    'Salon fermé ce jour',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                      color: Colors.grey.shade500,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Jour précédent',
+                      onPressed: () {
+                        ref.read(agendaSelectedDateProvider.notifier).state =
+                            selectedDate.subtract(const Duration(days: 1));
+                      },
+                      icon: const Icon(
+                        Icons.chevron_left,
+                        color: Colors.black,
+                        size: 22,
+                      ),
                     ),
-                  ),
-                );
-              }
-
-              return ListView.builder(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-                itemCount: timelineSlots.length,
-                itemBuilder: (context, index) {
-                  final slot = timelineSlots[index];
-                  final slotAppointments = dayAppointments
-                      .where((app) => app.timeSlot.trim() == slot)
-                      .toList();
-                  final isLast = index == timelineSlots.length - 1;
-                  final hasAnyAppointment = slotAppointments.isNotEmpty;
-                  final hasActiveAppointment = slotAppointments
-                      .any((app) => !_isAppointmentCancelled(app));
-
-                  return IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // Heure du créneau
-                        SizedBox(
-                          width: 52,
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Text(
-                              slot,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: hasActiveAppointment
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                                color: hasActiveAppointment
-                                    ? Colors.black
-                                    : Colors.grey.shade400,
-                              ),
+                    IconButton(
+                      tooltip: 'Choisir une date',
+                      onPressed: () => _pickDate(selectedDate),
+                      icon: const Icon(
+                        Icons.calendar_today_outlined,
+                        color: Colors.black,
+                        size: 19,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Jour suivant',
+                      onPressed: () {
+                        ref.read(agendaSelectedDateProvider.notifier).state =
+                            selectedDate.add(const Duration(days: 1));
+                      },
+                      icon: const Icon(
+                        Icons.chevron_right,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Horaires du salon',
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const ScheduleSettingsScreen(),
+                          ),
+                        );
+                      },
+                      icon: const Icon(
+                        Icons.settings_outlined,
+                        color: Colors.black,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Tooltip(
+                      message: 'Nouveau RDV de passage',
+                      child: Material(
+                        color: Colors.black,
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => _openCreateManualAppointmentSheet(
+                            initialDate: selectedDate,
+                            coiffeurId: effectiveCoiffeurId,
+                            salonId: activeSalonId,
+                          ),
+                          child: const SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: Icon(
+                              Icons.add_rounded,
+                              color: Colors.white,
+                              size: 20,
                             ),
                           ),
                         ),
-                        // Ligne de timeline
-                        SizedBox(
-                          width: 24,
-                          child: Column(
-                            children: [
-                              Container(
-                                margin: const EdgeInsets.only(top: 5),
-                                width: hasActiveAppointment ? 10 : 8,
-                                height: hasActiveAppointment ? 10 : 8,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: hasActiveAppointment
-                                      ? Colors.black
-                                      : Colors.white,
-                                  border: Border.all(
-                                    color: hasActiveAppointment
-                                        ? Colors.black
-                                        : Colors.grey.shade300,
-                                    width: 1.5,
-                                  ),
-                                ),
-                              ),
-                              if (!isLast)
-                                Expanded(
-                                  child: Container(
-                                    width: 1,
-                                    margin: const EdgeInsets.symmetric(vertical: 4),
-                                    color: Colors.grey.shade200,
-                                  ),
-                                ),
-                            ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Sélecteur horizontal des 14 prochains jours
+          SizedBox(
+            height: 72,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              scrollDirection: Axis.horizontal,
+              itemCount: _daysStrip.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final day = _daysStrip[index];
+                final isSelected = isSameDay(day, selectedDate);
+                final dayShort = DateFormat('EEE', 'fr_FR')
+                    .format(day)
+                    .replaceAll('.', '')
+                    .toUpperCase();
+
+                return GestureDetector(
+                  onTap: () {
+                    ref.read(agendaSelectedDateProvider.notifier).state = day;
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    width: 56,
+                    decoration: BoxDecoration(
+                      color: isSelected ? Colors.black : Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isSelected ? Colors.black : Colors.grey.shade200,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          dayShort,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: isSelected
+                                ? Colors.grey.shade400
+                                : Colors.grey.shade500,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        // Contenu du créneau
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 16),
-                            child: hasAnyAppointment
-                                ? Column(
-                                    children: [
-                                      ...slotAppointments.map(
-                                        (appointment) => _BookedTimelineCard(
-                                          appointment: appointment,
-                                        ),
-                                      ),
-                                      if (!hasActiveAppointment)
-                                        Container(
-                                          width: double.infinity,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 8,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(8),
-                                            border: Border.all(
-                                              color: Colors.grey.shade100,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            'Créneau libéré · Disponible',
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: Colors.grey.shade400,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  )
-                                : Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: Colors.grey.shade100,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      'Disponible',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: Colors.grey.shade400,
-                                        fontWeight: FontWeight.w400,
-                                      ),
-                                    ),
-                                  ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${day.day}',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: isSelected ? Colors.white : Colors.black,
                           ),
                         ),
                       ],
                     ),
-                  );
-                },
-              );
-            },
+                  ),
+                );
+              },
+            ),
           ),
-        ),
-      ],
-    ),
+
+          // Mini barre de résumé du jour + progression
+          if (appointmentsAsync.value != null)
+            _buildDaySummaryBar(appointmentsAsync.value!, selectedDate),
+
+          // Légende compacte des prestations (si >= 2 types sur la journée)
+          if (appointmentsAsync.value != null)
+            _buildServiceLegend(
+              appointmentsAsync.value!,
+              servicesById,
+              servicesByName,
+            ),
+
+          Divider(height: 1, thickness: 0.5, color: Colors.grey.shade200),
+
+          // Timeline proportionnelle (64 px par tranche de 30 min) avec Stack positionné
+          Expanded(
+            child: appointmentsAsync.when(
+              loading: () => const Center(
+                child: CircularProgressIndicator(
+                  color: Colors.black,
+                  strokeWidth: 2,
+                ),
+              ),
+              error: (error, _) => Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24.0),
+                  child: Text(
+                    'Impossible de charger l\'agenda.\n$error',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey.shade600),
+                  ),
+                ),
+              ),
+              data: (dayAppointments) {
+                final baseBlocks = userModel != null && userModel.isPro
+                    ? generateTimeSlotsForDay(
+                        date: selectedDate,
+                        duration: 30,
+                        weeklySchedule:
+                            userModel.scheduleForSalon(activeSalonId),
+                        defaultOpenTime: userModel.openTime,
+                        defaultCloseTime: userModel.closeTime,
+                        defaultClosedDays: userModel.closedDays,
+                      )
+                    : (ref
+                            .watch(
+                                coiffeurTimeBlocksProvider(widget.coiffeurId))
+                            .value ??
+                        _defaultTimeBlocks);
+
+                if (baseBlocks.isEmpty && dayAppointments.isEmpty) {
+                  return Center(
+                    child: Text(
+                      'Salon fermé ce jour',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.grey.shade500,
+                      ),
+                    ),
+                  );
+                }
+
+                // Calcul des bornes de la timeline (multiples de 30 min)
+                int minMinutes = 24 * 60;
+                int maxMinutes = 0;
+
+                for (final slot in baseBlocks) {
+                  final sMin = _slotStringToMinutes(slot);
+                  if (sMin < minMinutes) minMinutes = sMin;
+                  if (sMin + 30 > maxMinutes) maxMinutes = sMin + 30;
+                }
+                for (final app in dayAppointments) {
+                  final start = getStartTime(app);
+                  final end = getEndTime(app);
+                  final sMin = start.hour * 60 + start.minute;
+                  final eMin = end.hour * 60 + end.minute;
+                  if (sMin < minMinutes) minMinutes = sMin;
+                  if (eMin > maxMinutes) maxMinutes = eMin;
+                }
+
+                final timelineStartMin = (minMinutes ~/ 30) * 30;
+                final timelineEndMin =
+                    math.max(timelineStartMin + 60, ((maxMinutes + 29) ~/ 30) * 30);
+                final totalSlots = (timelineEndMin - timelineStartMin) ~/ 30;
+                final totalGridHeight = totalSlots * _slotHeight30Min;
+
+                final activeAppointments = dayAppointments
+                    .where((app) => !_isAppointmentCancelled(app))
+                    .toList();
+
+                // Affichage des RDV non annulés + RDV annulés qui ne gênent pas un créneau repris
+                final visibleAppointments = dayAppointments.where((app) {
+                  if (!_isAppointmentCancelled(app)) return true;
+                  final s = getStartTime(app);
+                  final e = getEndTime(app);
+                  return !_isSlotCoveredByAppointment(
+                    s,
+                    e,
+                    activeAppointments,
+                  );
+                }).toList();
+
+                final visualColumns = _computeVisualColumns(visibleAppointments);
+
+                final nowMinutes = _now.hour * 60 + _now.minute;
+                final showPreTimelineBanner =
+                    isToday && nowMinutes < timelineStartMin;
+                final showNowLine = isToday &&
+                    nowMinutes >= timelineStartMin &&
+                    nowMinutes <= timelineEndMin;
+                final nowTopPx =
+                    (nowMinutes - timelineStartMin) * _pixelsPerMinute;
+
+                return Column(
+                  children: [
+                    if (showPreTimelineBanner)
+                      _buildPreTimelineNowBanner(
+                        dayAppointments: dayAppointments,
+                      ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(16, 16, 20, 88),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final gridRightWidth = math.max(
+                              120.0,
+                              constraints.maxWidth - _timeColumnWidth - 10,
+                            );
+
+                            return SizedBox(
+                              height: totalGridHeight + 16,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  // 1. GRILLE DE FOND (tranches de 30 min = 64 px)
+                                  ...List.generate(totalSlots, (slotIdx) {
+                                    final slotMin =
+                                        timelineStartMin + (slotIdx * 30);
+                                    final slotHour = slotMin ~/ 60;
+                                    final slotMinute = slotMin % 60;
+                                    final slotLabel =
+                                        '${slotHour.toString().padLeft(2, '0')}:${slotMinute.toString().padLeft(2, '0')}';
+                                    final slotStart = DateTime(
+                                      selectedDate.year,
+                                      selectedDate.month,
+                                      selectedDate.day,
+                                      slotHour,
+                                      slotMinute,
+                                    );
+                                    final slotEnd = slotStart
+                                        .add(const Duration(minutes: 30));
+
+                                    final isCovered =
+                                        _isSlotCoveredByAppointment(
+                                      slotStart,
+                                      slotEnd,
+                                      activeAppointments,
+                                    );
+                                    final isPastSlot = isPastDay ||
+                                        (isToday && !slotEnd.isAfter(_now));
+                                    final isFullHour = slotMinute == 0;
+                                    final topPx = slotIdx * _slotHeight30Min;
+
+                                    return Positioned(
+                                      top: topPx,
+                                      left: 0,
+                                      right: 0,
+                                      height: _slotHeight30Min,
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          SizedBox(
+                                            width: _timeColumnWidth,
+                                            child: Transform.translate(
+                                              offset: const Offset(0, -7),
+                                              child: Text(
+                                                slotLabel,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: isFullHour
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: isFullHour
+                                                      ? Colors.grey.shade700
+                                                      : Colors.grey.shade400,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                border: Border(
+                                                  top: BorderSide(
+                                                    color: isFullHour
+                                                        ? Colors.grey.shade200
+                                                        : Colors.grey.shade100,
+                                                    width:
+                                                        isFullHour ? 0.9 : 0.7,
+                                                  ),
+                                                ),
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 5,
+                                              ),
+                                              child: isCovered
+                                                  ? const SizedBox.shrink()
+                                                  : Opacity(
+                                                      opacity: isPastSlot
+                                                          ? 0.35
+                                                          : 1.0,
+                                                      child: Material(
+                                                        color:
+                                                            Colors.transparent,
+                                                        child: InkWell(
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(8),
+                                                          onTap: isPastSlot
+                                                              ? null
+                                                              : () =>
+                                                                  _openCreateManualAppointmentSheet(
+                                                                    initialDate:
+                                                                        selectedDate,
+                                                                    initialTimeSlot:
+                                                                        slotLabel,
+                                                                    coiffeurId:
+                                                                        effectiveCoiffeurId,
+                                                                    salonId:
+                                                                        activeSalonId,
+                                                                  ),
+                                                          child: Container(
+                                                            alignment: Alignment
+                                                                .centerLeft,
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .symmetric(
+                                                              horizontal: 12,
+                                                            ),
+                                                            decoration:
+                                                                BoxDecoration(
+                                                              color: isPastSlot
+                                                                  ? Colors.grey
+                                                                      .shade50
+                                                                  : Colors
+                                                                      .transparent,
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                          8),
+                                                              border:
+                                                                  Border.all(
+                                                                color: Colors
+                                                                    .grey
+                                                                    .shade100,
+                                                              ),
+                                                            ),
+                                                            child: Text(
+                                                              'Disponible',
+                                                              style: TextStyle(
+                                                                fontSize: 12.5,
+                                                                color: Colors
+                                                                    .grey
+                                                                    .shade400,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w400,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }),
+
+                                  // 2. CARTES DE RDV POSITIONNÉES PROPORTIONNELLEMENT À LEUR DURÉE RÉELLE
+                                  ...visibleAppointments.map((appointment) {
+                                    final start = getStartTime(appointment);
+                                    final end = getEndTime(appointment);
+                                    final durationMins =
+                                        getDurationMinutes(appointment);
+                                    final startMin =
+                                        start.hour * 60 + start.minute;
+                                    final topPx =
+                                        (startMin - timelineStartMin) *
+                                                _pixelsPerMinute +
+                                            2.0;
+                                    final heightPx = math.max(
+                                      44.0,
+                                      durationMins * _pixelsPerMinute - 4.0,
+                                    );
+
+                                    final colInfo =
+                                        visualColumns[appointment.id] ??
+                                            (column: 0, totalColumns: 1);
+                                    final colWidth =
+                                        gridRightWidth / colInfo.totalColumns;
+                                    final leftPx = _timeColumnWidth +
+                                        10 +
+                                        (colInfo.column * colWidth);
+                                    final cardWidth = colWidth -
+                                        (colInfo.totalColumns > 1 ? 4.0 : 0.0);
+
+                                    final resolvedServiceName =
+                                        (appointment.serviceName
+                                                    ?.trim()
+                                                    .isNotEmpty ==
+                                                true)
+                                            ? appointment.serviceName!.trim()
+                                            : (servicesById[appointment
+                                                        .serviceId
+                                                        ?.trim() ??
+                                                    '']
+                                                ?.name);
+                                    final serviceColor = ServiceColorPalette
+                                        .resolveForAppointment(
+                                      serviceId: appointment.serviceId,
+                                      serviceName: resolvedServiceName,
+                                      servicesById: servicesById,
+                                      servicesByName: servicesByName,
+                                    );
+
+                                    final isCancelled =
+                                        _isAppointmentCancelled(appointment);
+                                    final isBlocked =
+                                        _isAppointmentBlocked(appointment);
+                                    final isOngoing = isToday &&
+                                        !isCancelled &&
+                                        !isBlocked &&
+                                        !_now.isBefore(start) &&
+                                        _now.isBefore(end);
+                                    final isPastOrDone = !isOngoing &&
+                                        !isCancelled &&
+                                        (isCompletedStatus(
+                                                appointment.status) ||
+                                            !end.isAfter(_now));
+
+                                    return Positioned(
+                                      top: topPx,
+                                      left: leftPx,
+                                      width: cardWidth,
+                                      height: heightPx,
+                                      child: _BookedTimelineCard(
+                                        appointment: appointment,
+                                        serviceColor: serviceColor,
+                                        isOngoing: isOngoing,
+                                        isPastOrDone: isPastOrDone,
+                                        cardHeight: heightPx,
+                                      ),
+                                    );
+                                  }),
+
+                                  // 3. LIGNE ROUGE CORAIL "MAINTENANT" (#E5484D, 1.5 px)
+                                  if (showNowLine)
+                                    Positioned(
+                                      top: nowTopPx - 9,
+                                      left: 0,
+                                      right: 0,
+                                      child: IgnorePointer(
+                                        child: Row(
+                                          children: [
+                                            Container(
+                                              width: _timeColumnWidth,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 5,
+                                                vertical: 2,
+                                              ),
+                                              alignment: Alignment.center,
+                                              decoration: BoxDecoration(
+                                                color: _nowCoralColor,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                formatHourMinute(_now),
+                                                style: const TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: Colors.white,
+                                                  letterSpacing: -0.2,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Container(
+                                              width: 8,
+                                              height: 8,
+                                              decoration: const BoxDecoration(
+                                                color: _nowCoralColor,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: Container(
+                                                height: 1.5,
+                                                color: _nowCoralColor,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
 class _BookedTimelineCard extends ConsumerWidget {
   final AppointmentModel appointment;
+  final Color serviceColor;
+  final bool isOngoing;
+  final bool isPastOrDone;
+  final double cardHeight;
 
-  const _BookedTimelineCard({required this.appointment});
+  const _BookedTimelineCard({
+    required this.appointment,
+    required this.serviceColor,
+    this.isOngoing = false,
+    this.isPastOrDone = false,
+    this.cardHeight = 60.0,
+  });
 
   Future<void> _confirmUnblock(BuildContext context, WidgetRef ref) async {
     final confirmed = await showDialog<bool>(
@@ -1366,7 +2077,7 @@ class _BookedTimelineCard extends ConsumerWidget {
           ),
         ),
         content: Text(
-          'Le créneau de ${appointment.timeSlot} redeviendra disponible à la réservation.',
+          'Le créneau de ${appointment.timeRangeLabel} redeviendra disponible à la réservation.',
           style: TextStyle(color: Colors.grey.shade700, fontSize: 14),
         ),
         actions: [
@@ -1423,31 +2134,49 @@ class _BookedTimelineCard extends ConsumerWidget {
       return GestureDetector(
         onTap: () => _confirmUnblock(context, ref),
         child: Container(
-          width: double.infinity,
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           decoration: BoxDecoration(
-            color: Colors.grey.shade200,
+            color: const Color(0xFFF3F4F6),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: Colors.grey.shade300,
               width: 1,
             ),
           ),
+          clipBehavior: Clip.antiAlias,
           child: Row(
             children: [
-              Icon(
-                Icons.pause_circle_outline,
-                size: 18,
-                color: Colors.grey.shade700,
+              Container(
+                width: 4,
+                color: Colors.grey.shade500,
               ),
-              const SizedBox(width: 8),
-              Text(
-                'Pause indisponible',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.grey.shade700,
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.pause_circle_outline,
+                        size: 16,
+                        color: Colors.grey.shade700,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Pause · ${appointment.timeRangeLabel}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.grey.shade700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -1457,50 +2186,284 @@ class _BookedTimelineCard extends ConsumerWidget {
     }
 
     final isCancelled = _isAppointmentCancelled(appointment);
+    final normalizedStatus = _normalizeStatusKey(appointment.status);
+    final isCompact = cardHeight < 76;
+
+    final effectiveOpacity = isCancelled
+        ? 0.45
+        : (isPastOrDone ? 0.65 : 1.0);
+    final bgColor = isCancelled
+        ? Colors.grey.shade100
+        : serviceColor.withValues(alpha: 0.10);
+    final accentBarColor = isCancelled ? Colors.grey.shade400 : serviceColor;
+    final borderColor = isCancelled
+        ? Colors.grey.shade300
+        : (isOngoing
+            ? serviceColor
+            : serviceColor.withValues(alpha: 0.28));
 
     return GestureDetector(
       onTap: () => _showAppointmentDetailsBottomSheet(context, appointment),
       child: Opacity(
-        opacity: isCancelled ? 0.5 : 1.0,
+        opacity: effectiveOpacity,
         child: Container(
-          width: double.infinity,
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: isCancelled ? Colors.grey.shade50 : Colors.white,
+            color: bgColor,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: isCancelled ? Colors.grey.shade300 : Colors.black,
-              width: 1,
+              color: borderColor,
+              width: isOngoing ? 1.5 : 0.9,
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          clipBehavior: Clip.antiAlias,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: _ClientNameLabel(
-                      appointment: appointment,
-                      isCancelled: isCancelled,
-                    ),
-                  ),
-                  if (isCancelled) const _CancelledBadge(),
-                ],
+              // Barre verticale d'accentuation à gauche (4 px, couleur pleine)
+              Container(
+                width: 4,
+                color: accentBarColor,
               ),
-              const SizedBox(height: 4),
-              _PrestationLabel(
-                appointment: appointment,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: Colors.grey.shade600,
-                  fontWeight: FontWeight.w500,
-                  decoration: isCancelled ? TextDecoration.lineThrough : null,
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: isCompact ? 5 : 8,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // Ligne 1 : Client + mention discrète (De passage / Instagram / Téléphone) + pilule statut
+                      Row(
+                        children: [
+                          Flexible(
+                            child: _ClientNameLabel(
+                              appointment: appointment,
+                              isCancelled: isCancelled,
+                              fontSize: isCompact ? 13.5 : 14.5,
+                            ),
+                          ),
+                          if (appointment.manualSourceLabel != null) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.78),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.black.withValues(alpha: 0.12),
+                                  width: 0.7,
+                                ),
+                              ),
+                              child: Text(
+                                appointment.manualSourceLabel!,
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.grey.shade800,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 6),
+                          const Spacer(),
+                          _StatusBadge(
+                            statusKey:
+                                isOngoing ? 'ongoing' : normalizedStatus,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+
+                      // Ligne 2 : Plage horaire explicite + Prestation + Prix
+                      if (isCompact)
+                        Row(
+                          children: [
+                            Text(
+                              appointment.timeRangeLabel,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: isCancelled
+                                    ? Colors.grey.shade500
+                                    : serviceColor,
+                              ),
+                            ),
+                            Text(
+                              ' · ',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: Colors.grey.shade500,
+                              ),
+                            ),
+                            Expanded(
+                              child: _PrestationLabel(
+                                appointment: appointment,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey.shade800,
+                                  fontWeight: FontWeight.w500,
+                                  decoration: isCancelled
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              _formatAppointmentPrice(appointment.price),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: isCancelled
+                                    ? Colors.grey.shade500
+                                    : Colors.black,
+                              ),
+                            ),
+                          ],
+                        )
+                      else ...[
+                        Text(
+                          '${appointment.timeRangeLabel}  ·  ${appointment.formattedDuration}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: isCancelled
+                                ? Colors.grey.shade500
+                                : serviceColor,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _PrestationLabel(
+                                appointment: appointment,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Colors.grey.shade800,
+                                  fontWeight: FontWeight.w600,
+                                  decoration: isCancelled
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _formatAppointmentPrice(appointment.price),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: isCancelled
+                                    ? Colors.grey.shade500
+                                    : Colors.black,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  final String statusKey;
+
+  const _StatusBadge({required this.statusKey});
+
+  @override
+  Widget build(BuildContext context) {
+    if (statusKey == 'ongoing') {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE5484D).withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: const Color(0xFFE5484D).withValues(alpha: 0.4),
+            width: 0.8,
+          ),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 6,
+              height: 6,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Color(0xFFE5484D),
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+            SizedBox(width: 4),
+            Text(
+              'En cours',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFFE5484D),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Color bgColor;
+    Color textColor;
+
+    switch (statusKey) {
+      case 'confirmed':
+        bgColor = Colors.black;
+        textColor = Colors.white;
+        break;
+      case 'completed':
+        bgColor = const Color(0xFFE8F5E9);
+        textColor = const Color(0xFF1B5E20);
+        break;
+      case 'absent':
+        bgColor = const Color(0xFFFFF3E0);
+        textColor = const Color(0xFFE65100);
+        break;
+      case 'cancelled':
+        bgColor = Colors.grey.shade200;
+        textColor = Colors.grey.shade700;
+        break;
+      default:
+        bgColor = const Color(0xFFF4F4F6);
+        textColor = Colors.black87;
+        break;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        _statusLabel(statusKey),
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: textColor,
         ),
       ),
     );
@@ -1520,12 +2483,22 @@ class _AppointmentDetailsBottomSheet extends ConsumerStatefulWidget {
 class _AppointmentDetailsBottomSheetState
     extends ConsumerState<_AppointmentDetailsBottomSheet> {
   late final TextEditingController _noteController;
+  late String _currentStatus;
   bool _isProcessing = false;
   bool _isSavingNote = false;
+  bool _isUpdatingStatus = false;
+
+  static const List<({String key, String label})> _quickStatuses = [
+    (key: 'confirmed', label: 'Confirmé'),
+    (key: 'completed', label: 'Terminé'),
+    (key: 'absent', label: 'Absent'),
+    (key: 'cancelled', label: 'Annulé'),
+  ];
 
   @override
   void initState() {
     super.initState();
+    _currentStatus = _normalizeStatusKey(widget.appointment.status);
     _noteController = TextEditingController(
       text: widget.appointment.note ?? widget.appointment.description ?? '',
     );
@@ -1535,6 +2508,25 @@ class _AppointmentDetailsBottomSheetState
   void dispose() {
     _noteController.dispose();
     super.dispose();
+  }
+
+  void _showSnack(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          message,
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        backgroundColor: isError ? Colors.red.shade800 : Colors.black,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
+      ),
+    );
   }
 
   Future<void> _handleSaveNote() async {
@@ -1550,22 +2542,137 @@ class _AppointmentDetailsBottomSheetState
     setState(() => _isSavingNote = false);
 
     final bookingState = ref.read(bookingProvider);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          bookingState.hasError
-              ? 'Erreur lors de l\'enregistrement : ${bookingState.error}'
-              : 'Note enregistrée.',
-          style: const TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.w500,
+    _showSnack(
+      bookingState.hasError
+          ? 'Erreur lors de l\'enregistrement : ${bookingState.error}'
+          : 'Note enregistrée.',
+      isError: bookingState.hasError,
+    );
+  }
+
+  Future<void> _handleStatusChange(String newStatusKey, String label) async {
+    if (_isUpdatingStatus || _currentStatus == newStatusKey) return;
+    setState(() => _isUpdatingStatus = true);
+
+    try {
+      await ref
+          .read(bookingProvider.notifier)
+          .updateAppointmentStatus(widget.appointment.id, newStatusKey);
+      if (!mounted) return;
+      setState(() {
+        _currentStatus = newStatusKey;
+        _isUpdatingStatus = false;
+      });
+      _showSnack('Statut mis à jour : $label.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isUpdatingStatus = false);
+      _showSnack('Erreur lors du changement de statut.', isError: true);
+    }
+  }
+
+  Future<void> _handleDelete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text(
+          'Supprimer définitivement ce rendez-vous ?',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w800,
+            color: Colors.black,
+            letterSpacing: -0.3,
           ),
         ),
-        backgroundColor:
-            bookingState.hasError ? Colors.red.shade800 : Colors.black,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        margin: const EdgeInsets.all(16),
+        content: Text(
+          'Cette action est irréversible. Le rendez-vous de ${widget.appointment.timeSlot} sera définitivement retiré de votre agenda.',
+          style: TextStyle(
+            color: Colors.grey.shade700,
+            fontSize: 14,
+            height: 1.4,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(
+              'Annuler',
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text(
+              'Supprimer',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isProcessing = true);
+    try {
+      await ref
+          .read(bookingProvider.notifier)
+          .deleteAppointment(widget.appointment.id);
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pop();
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Rendez-vous supprimé définitivement.',
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          backgroundColor: Colors.black,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isProcessing = false);
+      _showSnack('Erreur lors de la suppression.', isError: true);
+    }
+  }
+
+  void _openEditAppointmentSheet(String resolvedServiceName) {
+    final rootContext = Navigator.of(context).context;
+    Navigator.of(context).pop();
+    showModalBottomSheet(
+      context: rootContext,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+        ),
+        child: _EditAppointmentBottomSheet(
+          appointment: widget.appointment,
+          initialServiceName: resolvedServiceName,
+        ),
       ),
     );
   }
@@ -1615,27 +2722,21 @@ class _AppointmentDetailsBottomSheetState
     if (confirmed != true || !mounted) return;
 
     setState(() => _isProcessing = true);
-    await ref
-        .read(bookingProvider.notifier)
-        .cancelAppointment(widget.appointment.id);
-
-    if (!mounted) return;
-    final bookingState = ref.read(bookingProvider);
-
-    if (bookingState.hasError) {
+    try {
+      await ref
+          .read(bookingProvider.notifier)
+          .cancelAppointment(widget.appointment.id);
+    } catch (_) {
+      if (!mounted) return;
       setState(() => _isProcessing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Erreur lors de l\'annulation : ${bookingState.error}'),
-          backgroundColor: Colors.red.shade800,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      _showSnack('Erreur lors de l\'annulation.', isError: true);
       return;
     }
 
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
     Navigator.of(context).pop();
-    ScaffoldMessenger.of(context).showSnackBar(
+    messenger.showSnackBar(
       SnackBar(
         content: const Text(
           'Rendez-vous annulé.',
@@ -1649,14 +2750,15 @@ class _AppointmentDetailsBottomSheetState
     );
   }
 
-  void _handleReschedule(String resolvedServiceName) {
+  void _handleClientReschedule(String resolvedServiceName) {
     final app = widget.appointment;
     final prestation = PrestationModel(
       id: app.serviceId ?? '',
       name: resolvedServiceName,
-      duration: '30 min',
+      duration: app.formattedDuration,
       price: app.price,
       coiffeurId: app.coiffeurId,
+      salonId: app.salonId,
     );
 
     final navigator = Navigator.of(context);
@@ -1665,6 +2767,7 @@ class _AppointmentDetailsBottomSheetState
       MaterialPageRoute(
         builder: (_) => SlotSelectionScreen(
           prestation: prestation,
+          salonId: app.salonId,
           coiffeurId: app.coiffeurId,
           coiffeurName: app.coiffeurName,
           appointmentToReschedule: app,
@@ -1676,22 +2779,25 @@ class _AppointmentDetailsBottomSheetState
   @override
   Widget build(BuildContext context) {
     final app = widget.appointment;
-    final isCancelled = _isAppointmentCancelled(app);
+    final isCancelled = _currentStatus == 'cancelled';
     final userModel = ref.watch(userModelProvider).value;
-    final authUid = ref.watch(authStateChangesProvider).value?.uid ?? '';
+    final authUid = FirebaseAuth.instance.currentUser?.uid ??
+        ref.watch(authStateChangesProvider).value?.uid ??
+        '';
     final currentUserId =
         (userModel?.id.isNotEmpty == true) ? userModel!.id : authUid;
     final role = userModel?.role.toLowerCase().trim() ?? 'client';
+    final activeSalonId = userModel?.activeSalonId?.trim() ?? '';
 
-    // RBAC : le client ne peut modifier/annuler que SES propres RDV ;
-    // le coiffeur gère son agenda et l'admin a tous les droits.
+    // RBAC : le Pro / Coiffeur gère son agenda et son salon ; le client gère ses propres RDV.
     final isAdmin = role == 'admin';
-    final isOwnerCoiffeur =
-        role == 'coiffeur' && app.coiffeurId == currentUserId;
+    final isOwnerCoiffeur = (role == 'coiffeur' || role == 'pro') &&
+        (app.coiffeurId == currentUserId ||
+            (activeSalonId.isNotEmpty && app.salonId == activeSalonId));
+    final isProManager = isAdmin || isOwnerCoiffeur;
     final isOwnerClient =
         currentUserId.isNotEmpty && app.clientId == currentUserId;
-    final canManage =
-        !isCancelled && (isAdmin || isOwnerCoiffeur || isOwnerClient);
+    final canClientManage = !isCancelled && !isProManager && isOwnerClient;
 
     final directServiceName = app.serviceName?.trim();
     final serviceId = app.serviceId?.trim() ?? '';
@@ -1707,255 +2813,946 @@ class _AppointmentDetailsBottomSheetState
       DateFormat('EEEE d MMMM yyyy', 'fr_FR').format(app.date),
     );
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.88,
       ),
-      child: SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 20),
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 24),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Détails du rendez-vous',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.grey.shade500,
-                    letterSpacing: 1.0,
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isCancelled
-                        ? Colors.grey.shade200
-                        : Colors.grey.shade100,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    _statusLabel(app.status),
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: isCancelled ? Colors.grey.shade600 : Colors.black,
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 18),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
                     ),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            if (isAdmin || isOwnerCoiffeur)
-              _ClientNameLabel(
-                appointment: app,
-                isCancelled: isCancelled,
-                fontSize: 22,
-              )
-            else
-              Text(
-                app.coiffeurName.trim().isNotEmpty
-                    ? app.coiffeurName.trim()
-                    : 'Salon Sniplink',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  color: isCancelled ? Colors.grey.shade600 : Colors.black,
-                  letterSpacing: -0.5,
-                  decoration: isCancelled ? TextDecoration.lineThrough : null,
+
+                // En-tête + badge de statut
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'DÉTAILS DU RENDEZ-VOUS',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey.shade500,
+                        letterSpacing: 1.1,
+                      ),
+                    ),
+                    _StatusBadge(statusKey: _currentStatus),
+                  ],
                 ),
-              ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(
-                  Icons.calendar_today_outlined,
-                  size: 16,
-                  color: Colors.grey.shade600,
+                const SizedBox(height: 14),
+
+                // Client (vue Pro) ou Salon (vue Client)
+                if (isProManager)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: _ClientNameLabel(
+                          appointment: app,
+                          isCancelled: isCancelled,
+                          fontSize: 22,
+                        ),
+                      ),
+                      if (app.manualSourceLabel != null) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF4F4F6),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: Colors.grey.shade300,
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Text(
+                            app.manualSourceLabel!,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  )
+                else
+                  Text(
+                    app.coiffeurName.trim().isNotEmpty
+                        ? app.coiffeurName.trim()
+                        : 'Salon Sniplink',
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      color: isCancelled ? Colors.grey.shade600 : Colors.black,
+                      letterSpacing: -0.5,
+                      decoration:
+                          isCancelled ? TextDecoration.lineThrough : null,
+                    ),
+                  ),
+                const SizedBox(height: 10),
+
+                // Date & Heure
+                Row(
+                  children: [
+                    Icon(
+                      Icons.calendar_today_outlined,
+                      size: 16,
+                      color: Colors.grey.shade600,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '$formattedDate · ${app.timeRangeLabel}',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          color: Colors.grey.shade700,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  '$formattedDate · ${app.timeSlot}',
-                  style: TextStyle(
-                    fontSize: 15,
-                    color: Colors.grey.shade700,
-                    fontWeight: FontWeight.w500,
+                if (isProManager &&
+                    app.clientPhone != null &&
+                    app.clientPhone!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.phone_outlined,
+                        size: 16,
+                        color: Colors.grey.shade600,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        app.clientPhone!.trim(),
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: Colors.grey.shade700,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 16),
+
+                // Bloc récapitulatif Prestation / Durée / Prix
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8F8FA),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.grey.shade200,
+                      width: 1,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              resolvedServiceName,
+                              style: const TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.black,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.schedule_outlined,
+                                  size: 14,
+                                  color: Colors.grey.shade600,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  app.formattedDuration,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: Colors.grey.shade600,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        _formatAppointmentPrice(app.price),
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.black,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Divider(height: 1, thickness: 0.5, color: Colors.grey.shade200),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    resolvedServiceName,
+
+                // ACTIONS CÔTÉ PRO / COIFFEUR (Style Planity)
+                if (isProManager) ...[
+                  const SizedBox(height: 22),
+                  Text(
+                    'STATUT RAPIDE',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade500,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _quickStatuses.map((item) {
+                      final isSelected = _currentStatus == item.key;
+                      return GestureDetector(
+                        onTap: _isUpdatingStatus
+                            ? null
+                            : () => _handleStatusChange(item.key, item.label),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected ? Colors.black : Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: isSelected
+                                  ? Colors.black
+                                  : Colors.grey.shade300,
+                              width: 1.1,
+                            ),
+                          ),
+                          child: Text(
+                            item.label,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: isSelected ? Colors.white : Colors.black87,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+
+                  const SizedBox(height: 22),
+                  TextField(
+                    controller: _noteController,
+                    minLines: 2,
+                    maxLines: 3,
+                    cursorColor: Colors.black,
                     style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
                       color: Colors.black,
                     ),
+                    decoration: InputDecoration(
+                      labelText: 'Notes & Détails techniques',
+                      hintText: 'Ex : Dégradé à blanc, allergie...',
+                      labelStyle: TextStyle(
+                        color: Colors.grey.shade700,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      hintStyle: TextStyle(color: Colors.grey.shade400),
+                      filled: true,
+                      fillColor: Colors.grey.shade50,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: Colors.grey.shade300),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: Colors.grey.shade300),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide:
+                            const BorderSide(color: Colors.black, width: 1.2),
+                      ),
+                      suffixIcon: IconButton(
+                        tooltip: 'Enregistrer la note',
+                        onPressed: _isSavingNote ? null : _handleSaveNote,
+                        icon: _isSavingNote
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.black,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.check_circle_outline_rounded,
+                                color: Colors.black,
+                              ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+
+                  // Bouton principal : Modifier le RDV (date, créneau, prestation)
+                  SizedBox(
+                    width: double.infinity,
+                    height: 52,
+                    child: ElevatedButton.icon(
+                      onPressed: _isProcessing
+                          ? null
+                          : () =>
+                              _openEditAppointmentSheet(resolvedServiceName),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.black,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.edit_calendar_outlined, size: 18),
+                      label: const Text(
+                        'Modifier le rendez-vous',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Bouton rouge discret : Supprimer définitivement le RDV
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: TextButton.icon(
+                      onPressed: _isProcessing ? null : _handleDelete,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.red.shade700,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      icon: _isProcessing
+                          ? SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.red.shade700,
+                              ),
+                            )
+                          : Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: Colors.red.shade700,
+                            ),
+                      label: Text(
+                        'Supprimer le rendez-vous',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.red.shade700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+
+                // ACTIONS CÔTÉ CLIENT
+                if (canClientManage) ...[
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 52,
+                    child: OutlinedButton(
+                      onPressed: _isProcessing
+                          ? null
+                          : () => _handleClientReschedule(resolvedServiceName),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.black,
+                        side: const BorderSide(color: Colors.black, width: 1.2),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: const Text(
+                        'Modifier l\'horaire',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: TextButton(
+                      onPressed: _isProcessing ? null : _handleCancel,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.red.shade700,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: _isProcessing
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.red.shade700,
+                              ),
+                            )
+                          : Text(
+                              'Annuler ce rendez-vous',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.red.shade700,
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// BottomSheet Planity-style permettant au Coiffeur de modifier la date, le créneau
+/// et/ou la prestation d'un rendez-vous (avec recalcul auto du prix/durée et contrôle des chevauchements).
+class _EditAppointmentBottomSheet extends ConsumerStatefulWidget {
+  final AppointmentModel appointment;
+  final String initialServiceName;
+
+  const _EditAppointmentBottomSheet({
+    required this.appointment,
+    required this.initialServiceName,
+  });
+
+  @override
+  ConsumerState<_EditAppointmentBottomSheet> createState() =>
+      _EditAppointmentBottomSheetState();
+}
+
+class _EditAppointmentBottomSheetState
+    extends ConsumerState<_EditAppointmentBottomSheet> {
+  late DateTime _selectedDate;
+  late String _selectedTimeSlot;
+  late String _selectedServiceId;
+  late String _selectedServiceName;
+  late double _selectedPrice;
+  late int _selectedDurationMinutes;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final app = widget.appointment;
+    _selectedDate = DateTime(app.date.year, app.date.month, app.date.day);
+    _selectedTimeSlot = app.timeSlot.trim();
+    _selectedServiceId = app.serviceId ?? '';
+    _selectedServiceName = widget.initialServiceName;
+    _selectedPrice = app.price;
+    _selectedDurationMinutes = app.durationMinutes;
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 2),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: Colors.black,
+              onPrimary: Colors.white,
+              onSurface: Colors.black,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedDate = DateTime(picked.year, picked.month, picked.day);
+      });
+    }
+  }
+
+  Future<void> _saveChanges() async {
+    if (_isSaving || _selectedTimeSlot.isEmpty) return;
+    setState(() => _isSaving = true);
+
+    try {
+      await ref.read(bookingProvider.notifier).updateAppointmentDetails(
+            appointment: widget.appointment,
+            newDate: _selectedDate,
+            newTimeSlot: _selectedTimeSlot,
+            serviceId: _selectedServiceId,
+            serviceName: _selectedServiceName,
+            price: _selectedPrice,
+            durationMinutes: _selectedDurationMinutes,
+          );
+
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pop();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Rendez-vous modifié (${DateFormat('d MMM', 'fr_FR').format(_selectedDate)} à $_selectedTimeSlot).',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          backgroundColor: Colors.black,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      final cleanMsg = e.toString().replaceFirst('Exception:', '').trim();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cleanMsg.isNotEmpty
+                ? cleanMsg
+                : 'Impossible de modifier ce rendez-vous.',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          backgroundColor: Colors.red.shade800,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = widget.appointment;
+    final userModel = ref.watch(userModelProvider).value;
+    final activeSalonId = app.salonId.trim().isNotEmpty
+        ? app.salonId.trim()
+        : (userModel?.activeSalonId?.trim() ?? '');
+
+    final servicesAsync = activeSalonId.isNotEmpty
+        ? ref.watch(salonServicesProvider(activeSalonId))
+        : ref.watch(coiffeurServicesProvider(app.coiffeurId));
+    final services = servicesAsync.value ?? const <PrestationModel>[];
+
+    // Génération des créneaux pour la date sélectionnée
+    final generatedSlots = userModel != null && userModel.isPro
+        ? generateTimeSlotsForDay(
+            date: _selectedDate,
+            duration: userModel.slotDuration,
+            weeklySchedule: userModel.scheduleForSalon(activeSalonId),
+            defaultOpenTime: userModel.openTime,
+            defaultCloseTime: userModel.closeTime,
+            defaultClosedDays: userModel.closedDays,
+          )
+        : _defaultTimeBlocks;
+
+    final allSlots = <String>{
+      ...(_selectedTimeSlot.isNotEmpty ? [_selectedTimeSlot] : <String>[]),
+      ...(generatedSlots.isNotEmpty ? generatedSlots : _defaultTimeBlocks),
+    }.toList()
+      ..sort();
+
+    final blockingAppointmentsAsync = ref.watch(
+      coiffeurDayBlockingAppointmentsProvider(
+        (date: _selectedDate, coiffeurId: app.coiffeurId),
+      ),
+    );
+    final blockingAppointments =
+        blockingAppointmentsAsync.value ?? const <AppointmentModel>[];
+
+    bool isSlotOverlapping(String slot) {
+      final slotStart = combineDateAndSlot(_selectedDate, slot);
+      final slotEnd =
+          slotStart.add(Duration(minutes: _selectedDurationMinutes));
+      for (final other in blockingAppointments) {
+        if (other.id == app.id) continue;
+        final existingStart = getStartTime(other);
+        final existingEnd = getEndTime(other);
+        if (hasTimeOverlap(
+          newStart: slotStart,
+          newEnd: slotEnd,
+          existingStart: existingStart,
+          existingEnd: existingEnd,
+        )) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    final formattedDate = _capitalize(
+      DateFormat('EEEE d MMMM yyyy', 'fr_FR').format(_selectedDate),
+    );
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.88,
+      ),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 24),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 18),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
                 ),
-                Text(
-                  _formatAppointmentPrice(app.price),
-                  style: const TextStyle(
-                    fontSize: 17,
+                const Text(
+                  'Modifier le rendez-vous',
+                  style: TextStyle(
+                    fontSize: 20,
                     fontWeight: FontWeight.w800,
                     color: Colors.black,
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${_formatAppointmentPrice(_selectedPrice)} · ${_selectedDurationMinutes >= 60 ? '${_selectedDurationMinutes ~/ 60}h${(_selectedDurationMinutes % 60) == 0 ? '' : (_selectedDurationMinutes % 60).toString().padLeft(2, '0')}' : '$_selectedDurationMinutes min'}',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: Colors.grey.shade600,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // 1. PRESTATION
+                Text(
+                  'PRESTATION',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.grey.shade500,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (services.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8F8FA),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        dropdownColor: Colors.white,
+                        value: services.any((s) => s.id == _selectedServiceId)
+                            ? _selectedServiceId
+                            : null,
+                        hint: Text(
+                          _selectedServiceName,
+                          style: const TextStyle(
+                            color: Colors.black,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        items: services.map((service) {
+                          return DropdownMenuItem<String>(
+                            value: service.id,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    service.name,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.black,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '${service.duration} · ${service.formattedPrice}',
+                                  style: TextStyle(
+                                    color: Colors.grey.shade600,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (selectedId) {
+                          if (selectedId == null) return;
+                          final picked = services.firstWhere(
+                            (s) => s.id == selectedId,
+                          );
+                          setState(() {
+                            _selectedServiceId = picked.id;
+                            _selectedServiceName = picked.name;
+                            _selectedPrice = picked.price;
+                            _selectedDurationMinutes =
+                                getDurationMinutes(picked);
+                          });
+                        },
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8F8FA),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey.shade200),
+                    ),
+                    child: Text(
+                      _selectedServiceName,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.black,
+                      ),
+                    ),
+                  ),
+
+                const SizedBox(height: 20),
+
+                // 2. DATE
+                Text(
+                  'DATE',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.grey.shade500,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: _pickDate,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.calendar_today_outlined,
+                          size: 18,
+                          color: Colors.black,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            formattedDate,
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.black,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: Colors.grey.shade500,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 20),
+
+                // 3. CRÉNEAU HORAIRE
+                Text(
+                  'CRÉNEAU HORAIRE',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.grey.shade500,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: allSlots.map((slot) {
+                    final isSelected = _selectedTimeSlot == slot;
+                    final isTaken = isSlotOverlapping(slot);
+
+                    return GestureDetector(
+                      onTap: isTaken
+                          ? null
+                          : () => setState(() => _selectedTimeSlot = slot),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? Colors.black
+                              : (isTaken
+                                  ? Colors.grey.shade100
+                                  : Colors.white),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isSelected
+                                ? Colors.black
+                                : (isTaken
+                                    ? Colors.grey.shade200
+                                    : Colors.grey.shade300),
+                          ),
+                        ),
+                        child: Text(
+                          slot,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: isSelected
+                                ? Colors.white
+                                : (isTaken
+                                    ? Colors.grey.shade400
+                                    : Colors.black),
+                            decoration:
+                                isTaken ? TextDecoration.lineThrough : null,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+
+                const SizedBox(height: 26),
+
+                // BOUTON ENREGISTRER
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    onPressed: _isSaving ? null : _saveChanges,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.black,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: _isSaving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 2,
+                            ),
+                          )
+                        : const Text(
+                            'Enregistrer les modifications',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                   ),
                 ),
               ],
             ),
-            if (isAdmin || isOwnerCoiffeur) ...[
-              const SizedBox(height: 24),
-              TextField(
-                controller: _noteController,
-                minLines: 2,
-                maxLines: 4,
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: Colors.black,
-                ),
-                decoration: InputDecoration(
-                  labelText: 'Notes & Détails techniques',
-                  hintText: 'Ex : Dégradé à blanc, allergie...',
-                  labelStyle: TextStyle(
-                    color: Colors.grey.shade700,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  hintStyle: TextStyle(color: Colors.grey.shade400),
-                  filled: true,
-                  fillColor: Colors.grey.shade50,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide:
-                        const BorderSide(color: Colors.black, width: 1.2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton(
-                  onPressed: _isSavingNote ? null : _handleSaveNote,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: _isSavingNote
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text(
-                          'Enregistrer la note',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                ),
-              ),
-            ],
-            if (canManage) ...[
-              const SizedBox(height: 28),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: OutlinedButton(
-                  onPressed: _isProcessing
-                      ? null
-                      : () => _handleReschedule(resolvedServiceName),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.black,
-                    side: const BorderSide(color: Colors.black, width: 1.2),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: const Text(
-                    'Modifier l\'horaire',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: TextButton(
-                  onPressed: _isProcessing ? null : _handleCancel,
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.red.shade700,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: _isProcessing
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.red.shade700,
-                          ),
-                        )
-                      : Text(
-                          'Annuler ce rendez-vous',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.red.shade700,
-                          ),
-                        ),
-                ),
-              ),
-            ],
-          ],
-        ),
+          ),
         ),
       ),
     );
@@ -2007,7 +3804,22 @@ class _ClientNameLabel extends ConsumerWidget {
     );
 
     if (directName != null && directName.isNotEmpty) {
-      return Text(directName, style: style);
+      return Text(
+        directName,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+
+    // Ne jamais lire users/{clientId} si c'est un RDV de passage ('MANUAL') ou 'ADMIN'
+    if (appointment.isManual || appointment.isSyntheticClient) {
+      return Text(
+        'Client de passage',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
     }
 
     final resolved = ref.watch(_clientNameProvider(appointment.clientId));
@@ -2015,7 +3827,12 @@ class _ClientNameLabel extends ConsumerWidget {
         ? 'Client #${appointment.clientId.substring(0, 5)}'
         : 'Client #${appointment.clientId}';
 
-    return Text(resolved.value ?? fallback, style: style);
+    return Text(
+      resolved.value ?? fallback,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
   }
 }
 
@@ -2032,16 +3849,31 @@ class _PrestationLabel extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final directName = appointment.serviceName?.trim();
     if (directName != null && directName.isNotEmpty) {
-      return Text(directName, style: style);
+      return Text(
+        directName,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
     }
 
     final serviceId = appointment.serviceId?.trim() ?? '';
     if (serviceId.isEmpty) {
-      return Text('Prestation', style: style);
+      return Text(
+        'Prestation',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
     }
 
     final resolved = ref.watch(_serviceNameProvider(serviceId));
-    return Text(resolved.value ?? 'Prestation', style: style);
+    return Text(
+      resolved.value ?? 'Prestation',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
   }
 }
 
@@ -2415,6 +4247,800 @@ class _LeaveReviewBottomSheetState
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// BottomSheet épuré "Nouveau RDV de passage" côté Pro :
+/// création rapide d'un blocage nominatif (`clientId: 'MANUAL'`, `isManual: true`)
+/// sans création de fiche client séparée ni fusion de comptes.
+class _CreateManualAppointmentBottomSheet extends ConsumerStatefulWidget {
+  final DateTime initialDate;
+  final String? initialTimeSlot;
+  final String coiffeurId;
+  final String salonId;
+
+  const _CreateManualAppointmentBottomSheet({
+    required this.initialDate,
+    this.initialTimeSlot,
+    required this.coiffeurId,
+    required this.salonId,
+  });
+
+  @override
+  ConsumerState<_CreateManualAppointmentBottomSheet> createState() =>
+      _CreateManualAppointmentBottomSheetState();
+}
+
+class _CreateManualAppointmentBottomSheetState
+    extends ConsumerState<_CreateManualAppointmentBottomSheet> {
+  final _formKey = GlobalKey<FormState>();
+  final _nameController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _notesController = TextEditingController();
+
+  late DateTime _selectedDate;
+  String? _selectedTimeSlot;
+  String? _selectedServiceId;
+  String _selectedSource = 'sur_place';
+  bool _isSaving = false;
+
+  static const List<({String key, String label})> _sourceOptions = [
+    (key: 'sur_place', label: 'Sur place'),
+    (key: 'instagram', label: 'Instagram'),
+    (key: 'telephone', label: 'Téléphone'),
+    (key: 'autre', label: 'Autre'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedDate = DateTime(
+      widget.initialDate.year,
+      widget.initialDate.month,
+      widget.initialDate.day,
+    );
+    _selectedTimeSlot = widget.initialTimeSlot?.trim().isNotEmpty == true
+        ? widget.initialTimeSlot!.trim()
+        : null;
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 2),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: Colors.black,
+              onPrimary: Colors.white,
+              onSurface: Colors.black,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedDate = DateTime(picked.year, picked.month, picked.day);
+      });
+    }
+  }
+
+  Future<void> _submit(PrestationModel? selectedService) async {
+    if (_isSaving) return;
+    if (!_formKey.currentState!.validate()) return;
+
+    if (selectedService == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Veuillez sélectionner une prestation.',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: Colors.red.shade800,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+      return;
+    }
+
+    if (_selectedTimeSlot == null || _selectedTimeSlot!.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Veuillez choisir un créneau horaire disponible.',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: Colors.red.shade800,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() => _isSaving = true);
+
+    try {
+      final userModel = ref.read(userModelProvider).value;
+      final activeSalon = ref.read(activeSalonProvider);
+      final coiffeurName = (activeSalon?.name.trim().isNotEmpty == true)
+          ? activeSalon!.name.trim()
+          : ((userModel?.displayName.trim().isNotEmpty == true)
+              ? userModel!.displayName.trim()
+              : 'Salon Sniplink');
+
+      final durationMins = getDurationMinutes(selectedService);
+      final start = combineDateAndSlot(_selectedDate, _selectedTimeSlot!);
+      final end = start.add(Duration(minutes: durationMins));
+
+      await ref.read(bookingProvider.notifier).createManualAppointment(
+            clientName: _nameController.text.trim(),
+            coiffeurId: widget.coiffeurId,
+            coiffeurName: coiffeurName,
+            salonId: widget.salonId,
+            serviceId: selectedService.id,
+            serviceName: selectedService.name,
+            price: selectedService.price,
+            durationMinutes: durationMins,
+            date: _selectedDate,
+            timeSlot: _selectedTimeSlot!,
+            source: _selectedSource,
+            clientPhone: _phoneController.text.trim(),
+            notes: _notesController.text.trim(),
+          );
+
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pop();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'RDV de passage ajouté (${formatTimeRange(start, end)}).',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          backgroundColor: Colors.black,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      final cleanMsg = e.toString().replaceFirst('Exception:', '').trim();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cleanMsg.isNotEmpty
+                ? cleanMsg
+                : 'Impossible d\'ajouter ce rendez-vous.',
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          backgroundColor: Colors.red.shade800,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    }
+  }
+
+  InputDecoration _fieldDecoration({
+    required String hint,
+    IconData? prefixIcon,
+  }) {
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: TextStyle(
+        fontSize: 14,
+        color: Colors.grey.shade400,
+        fontWeight: FontWeight.w400,
+      ),
+      prefixIcon: prefixIcon != null
+          ? Icon(prefixIcon, size: 18, color: Colors.grey.shade600)
+          : null,
+      filled: true,
+      fillColor: const Color(0xFFF7F7F8),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: Colors.grey.shade200),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Colors.black, width: 1.4),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Colors.redAccent),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Colors.redAccent, width: 1.4),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final userModel = ref.watch(userModelProvider).value;
+    final servicesAsync = widget.salonId.trim().isNotEmpty
+        ? ref.watch(salonServicesProvider(widget.salonId.trim()))
+        : ref.watch(coiffeurServicesProvider(widget.coiffeurId));
+    final services = servicesAsync.value ?? const <PrestationModel>[];
+
+    // Sélectionne automatiquement la première prestation si aucune n'est encore choisie
+    PrestationModel? selectedService;
+    if (services.isNotEmpty) {
+      if (_selectedServiceId != null &&
+          services.any((s) => s.id == _selectedServiceId)) {
+        selectedService =
+            services.firstWhere((s) => s.id == _selectedServiceId);
+      } else {
+        selectedService = services.first;
+      }
+    }
+
+    final durationMins =
+        selectedService != null ? getDurationMinutes(selectedService) : 30;
+    final serviceColor = selectedService != null
+        ? (ServiceColorPalette.parseHex(selectedService.color) ??
+            ServiceColorPalette.deterministicFromName(selectedService.name))
+        : ServiceColorPalette.entries.first.color;
+
+    // Créneaux générés pour la date choisie
+    final generatedSlots = userModel != null && userModel.isPro
+        ? generateTimeSlotsForDay(
+            date: _selectedDate,
+            duration: 30,
+            weeklySchedule: userModel.scheduleForSalon(widget.salonId),
+            defaultOpenTime: userModel.openTime,
+            defaultCloseTime: userModel.closeTime,
+            defaultClosedDays: userModel.closedDays,
+          )
+        : _defaultTimeBlocks;
+
+    final allSlots = <String>{
+      if (_selectedTimeSlot != null && _selectedTimeSlot!.isNotEmpty)
+        _selectedTimeSlot!,
+      ...(generatedSlots.isNotEmpty ? generatedSlots : _defaultTimeBlocks),
+    }.toList()
+      ..sort();
+
+    final blockingAppointmentsAsync = ref.watch(
+      coiffeurDayBlockingAppointmentsProvider(
+        (date: _selectedDate, coiffeurId: widget.coiffeurId),
+      ),
+    );
+    final blockingAppointments =
+        blockingAppointmentsAsync.value ?? const <AppointmentModel>[];
+
+    bool isSlotOverlapping(String slot) {
+      final slotStart = combineDateAndSlot(_selectedDate, slot);
+      final slotEnd = slotStart.add(Duration(minutes: durationMins));
+      for (final other in blockingAppointments) {
+        if (hasTimeOverlap(
+          newStart: slotStart,
+          newEnd: slotEnd,
+          existingStart: getStartTime(other),
+          existingEnd: getEndTime(other),
+        )) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Si aucun créneau sélectionné, pré-sélectionne le premier créneau libre
+    final effectiveSlot = (_selectedTimeSlot != null &&
+            allSlots.contains(_selectedTimeSlot) &&
+            !isSlotOverlapping(_selectedTimeSlot!))
+        ? _selectedTimeSlot
+        : allSlots.cast<String?>().firstWhere(
+              (s) => s != null && !isSlotOverlapping(s),
+              orElse: () => null,
+            );
+    if (_selectedTimeSlot == null && effectiveSlot != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selectedTimeSlot == null) {
+          setState(() => _selectedTimeSlot = effectiveSlot);
+        }
+      });
+    }
+
+    final previewSlot = _selectedTimeSlot ?? effectiveSlot;
+    String? previewText;
+    if (previewSlot != null && selectedService != null) {
+      final start = combineDateAndSlot(_selectedDate, previewSlot);
+      final end = start.add(Duration(minutes: durationMins));
+      previewText =
+          '${formatTimeRange(start, end)}  ·  ${selectedService.formattedPrice}';
+    }
+
+    final formattedDate = _capitalize(
+      DateFormat('EEEE d MMMM yyyy', 'fr_FR').format(_selectedDate),
+    );
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.90,
+      ),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 24),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Form(
+              key: _formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 18),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade300,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+
+                  const Text(
+                    'Nouveau RDV de passage',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.black,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Blocage nominatif rapide (Instagram, téléphone, sur place).',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Colors.grey.shade600,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+
+                  // 1. NOM / PSEUDO (OBLIGATOIRE)
+                  Text(
+                    'NOM OU PSEUDO *',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade500,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: _nameController,
+                    cursorColor: Colors.black,
+                    textCapitalization: TextCapitalization.words,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.black,
+                    ),
+                    decoration: _fieldDecoration(
+                      hint: 'Ex : Lucas ou @lucas.djn',
+                      prefixIcon: Icons.person_outline_rounded,
+                    ),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Veuillez saisir un nom ou un pseudo';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 18),
+
+                  // 2. PRESTATION
+                  Text(
+                    'PRESTATION',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade500,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  if (services.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF7F7F8),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          isExpanded: true,
+                          dropdownColor: Colors.white,
+                          value: selectedService?.id,
+                          items: services.map((service) {
+                            final dotColor =
+                                ServiceColorPalette.parseHex(service.color) ??
+                                    ServiceColorPalette.deterministicFromName(
+                                      service.name,
+                                    );
+                            return DropdownMenuItem<String>(
+                              value: service.id,
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(
+                                      color: dotColor,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      service.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.black,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${formatDurationText(getDurationMinutes(service))} · ${service.formattedPrice}',
+                                    style: TextStyle(
+                                      color: Colors.grey.shade600,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (id) {
+                            if (id == null) return;
+                            setState(() {
+                              _selectedServiceId = id;
+                            });
+                          },
+                        ),
+                      ),
+                    )
+                  else
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF7F7F8),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: Text(
+                        'Aucune prestation configurée. Ajoutez-en une depuis votre profil.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 18),
+
+                  // 3. DATE & HEURE DE DÉBUT + APERÇU PLAGE CALCULÉE
+                  Text(
+                    'DATE & HEURE',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade500,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: _pickDate,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 13,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.grey.shade300),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.calendar_today_outlined,
+                            size: 17,
+                            color: Colors.black,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              formattedDate,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.black,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: Colors.grey.shade500,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: allSlots.map((slot) {
+                      final isTaken = isSlotOverlapping(slot);
+                      final isSelected =
+                          !isTaken && _selectedTimeSlot == slot;
+
+                      return GestureDetector(
+                        onTap: isTaken
+                            ? null
+                            : () => setState(() => _selectedTimeSlot = slot),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 13,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? Colors.black
+                                : (isTaken
+                                    ? Colors.grey.shade100
+                                    : Colors.white),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isSelected
+                                  ? Colors.black
+                                  : (isTaken
+                                      ? Colors.grey.shade200
+                                      : Colors.grey.shade300),
+                            ),
+                          ),
+                          child: Text(
+                            slot,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: isSelected
+                                  ? Colors.white
+                                  : (isTaken
+                                      ? Colors.grey.shade400
+                                      : Colors.black),
+                              decoration:
+                                  isTaken ? TextDecoration.lineThrough : null,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+
+                  if (previewText != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: serviceColor.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: serviceColor.withValues(alpha: 0.28),
+                          width: 0.9,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: serviceColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              previewText,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.black,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 18),
+
+                  // 4. ORIGINE (PUCES RAPIDES)
+                  Text(
+                    'ORIGINE',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade500,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _sourceOptions.map((opt) {
+                      final isSelected = _selectedSource == opt.key;
+                      return GestureDetector(
+                        onTap: () => setState(() => _selectedSource = opt.key),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 13,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected ? Colors.black : Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: isSelected
+                                  ? Colors.black
+                                  : Colors.grey.shade300,
+                            ),
+                          ),
+                          child: Text(
+                            opt.label,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: isSelected ? Colors.white : Colors.black87,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+
+                  const SizedBox(height: 18),
+
+                  // 5. TÉLÉPHONE & NOTE COURTE (OPTIONNELS)
+                  Text(
+                    'TÉLÉPHONE & NOTE (OPTIONNEL)',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade500,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: _phoneController,
+                    keyboardType: TextInputType.phone,
+                    cursorColor: Colors.black,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.black,
+                    ),
+                    decoration: _fieldDecoration(
+                      hint: 'Téléphone (optionnel)',
+                      prefixIcon: Icons.phone_outlined,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: _notesController,
+                    cursorColor: Colors.black,
+                    minLines: 1,
+                    maxLines: 3,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.black,
+                    ),
+                    decoration: _fieldDecoration(
+                      hint: 'Note courte (ex : dégradé bas, barbe...)',
+                      prefixIcon: Icons.notes_rounded,
+                    ),
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  // BOUTON VALIDER
+                  SizedBox(
+                    height: 52,
+                    child: ElevatedButton(
+                      onPressed:
+                          _isSaving ? null : () => _submit(selectedService),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.black,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: _isSaving
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Text(
+                              'Ajouter le rendez-vous',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

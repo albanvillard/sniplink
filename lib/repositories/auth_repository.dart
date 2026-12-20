@@ -32,7 +32,7 @@ final authStateChangesProvider = StreamProvider<User?>((ref) {
   return ref.watch(authRepositoryProvider).authStateChanges;
 });
 
-// Provider pour récupérer les données Firestore de l'utilisateur connecté
+// Provider temps réel (.snapshots()) pour récupérer le document Firestore users/{uid}
 final userModelProvider = StreamProvider<UserModel?>((ref) {
   final authUser =
       ref.watch(authStateChangesProvider).value ?? FirebaseAuth.instance.currentUser;
@@ -41,18 +41,19 @@ final userModelProvider = StreamProvider<UserModel?>((ref) {
   }
 
   final firestore = ref.watch(firestoreProvider);
+
   return firestore
       .collection('users')
       .doc(authUser.uid)
       .snapshots()
-      .map((snapshot) {
-    if (snapshot.exists && snapshot.data() != null) {
-      return UserModel.fromMap({
-        ...snapshot.data()!,
-        'id': snapshot.id,
-      });
+      .map((doc) {
+    if (!doc.exists || doc.data() == null) {
+      return null;
     }
-    return null;
+    return UserModel.fromMap({
+      ...doc.data()!,
+      'id': doc.id,
+    });
   });
 });
 
@@ -80,6 +81,7 @@ class AuthRepository {
     String password,
     String role, {
     String? displayName,
+    String? phone,
   }) async {
     try {
       // 1. Création du compte dans Firebase Authentication
@@ -91,31 +93,34 @@ class AuthRepository {
       final user = userCredential.user;
 
       // 2. Si la création a réussi, on crée le document Firestore correspondant
+      // avec le schéma strictement aligné sur pro_setup_screen & CompleteProfileScreen
       if (user != null) {
         final cleanedName = displayName?.trim() ?? '';
-        final isClient = role == 'client';
-        final newUserModel = UserModel(
-          id: user.uid,
-          email: user.email ?? email,
-          role: role,
-          displayName: cleanedName,
-          createdAt: DateTime.now(),
-          // Le client qui renseigne son nom à l'inscription arrive directement sur l'accueil client.
-          // Le pro doit d'abord configurer son espace dans ProSetupScreen.
-          isProfileComplete: isClient && cleanedName.isNotEmpty,
-          salonIds: const [],
-          activeSalonId: null,
-        );
+        final cleanedPhone = phone?.trim() ?? '';
 
-        // 3. Sauvegarde dans la collection 'users' en utilisant l'UID de Auth
-        await _firestore.collection('users').doc(user.uid).set(newUserModel.toMap());
+        await _firestore.collection('users').doc(user.uid).set(
+          {
+            'id': user.uid,
+            'email': user.email ?? email.trim(),
+            'displayName': cleanedName,
+            'phone': cleanedPhone,
+            'role': role.trim(),
+            'isProfileComplete': true,
+            'salonIds': const <String>[],
+            'activeSalonId': null,
+            'createdAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        );
       }
 
       return userCredential;
     } on FirebaseAuthException catch (e) {
       throw Exception(getFrenchAuthError(e));
     } catch (e) {
-      throw Exception('Une erreur est survenue. Veuillez réessayer.');
+      throw Exception(
+        'Erreur lors de l\'inscription (${e.runtimeType}). Veuillez réessayer.',
+      );
     }
   }
 
@@ -129,21 +134,41 @@ class AuthRepository {
     } on FirebaseAuthException catch (e) {
       throw Exception(getFrenchAuthError(e));
     } catch (e) {
-      throw Exception('Une erreur est survenue. Veuillez réessayer.');
+      throw Exception(
+        'Erreur de connexion (${e.runtimeType}). Veuillez réessayer.',
+      );
     }
   }
 
   /// Connexion avec Google (gère à la fois le Web et le Mobile)
+  /// Sans création automatique silencieuse du document users/{uid} :
+  /// CompleteProfileScreen prendra le relais lors d'une première connexion.
   Future<UserCredential?> signInWithGoogle() async {
     try {
       UserCredential userCredential;
 
       if (kIsWeb) {
-        // Flux spécifique au Web via le popup Firebase Auth
+        // Flux spécifique au Web via le popup Firebase Auth, avec repli automatique
+        // sur signInWithRedirect si les pop-ups ou le stockage sont bloqués.
         final GoogleAuthProvider googleProvider = GoogleAuthProvider();
         googleProvider.addScope('email');
         googleProvider.addScope('profile');
-        userCredential = await _auth.signInWithPopup(googleProvider);
+        try {
+          userCredential = await _auth.signInWithPopup(googleProvider);
+        } on FirebaseAuthException catch (e) {
+          final code = e.code.toLowerCase().trim();
+          if (code == 'popup-blocked' ||
+              code == 'web-storage-unsupported' ||
+              code == 'operation-not-supported-in-this-environment') {
+            await _auth.signInWithRedirect(googleProvider);
+            return null;
+          }
+          if (code == 'popup-closed-by-user' ||
+              code == 'cancelled-popup-request') {
+            return null;
+          }
+          rethrow;
+        }
       } else {
         // Flux Mobile via package google_sign_in
         final GoogleSignIn googleSignIn = GoogleSignIn();
@@ -163,36 +188,13 @@ class AuthRepository {
         userCredential = await _auth.signInWithCredential(credential);
       }
 
-      final user = userCredential.user;
-      if (user != null) {
-        // Vérifie si le document Firestore de l'utilisateur existe déjà
-        final userDocRef = _firestore.collection('users').doc(user.uid);
-        final userDoc = await userDocRef.get();
-
-        if (!userDoc.exists) {
-          // Première connexion : crée automatiquement le document Firestore
-          final displayName = (user.displayName?.trim().isNotEmpty == true)
-              ? user.displayName!.trim()
-              : 'Client';
-
-          final newUserModel = UserModel(
-            id: user.uid,
-            email: user.email ?? '',
-            role: 'client', // rôle client par défaut
-            displayName: displayName,
-            createdAt: DateTime.now(),
-            isProfileComplete: true,
-          );
-
-          await userDocRef.set(newUserModel.toMap());
-        }
-      }
-
       return userCredential;
     } on FirebaseAuthException catch (e) {
       throw Exception(getFrenchAuthError(e));
     } catch (e) {
-      throw Exception('Une erreur est survenue. Veuillez réessayer.');
+      throw Exception(
+        'Erreur de connexion Google (${e.runtimeType}). Veuillez réessayer.',
+      );
     }
   }
 

@@ -6,6 +6,7 @@ import '../providers/barber_provider.dart';
 import '../providers/review_provider.dart';
 import '../repositories/auth_repository.dart';
 import '../widgets/avatar_widget.dart';
+import '../widgets/skeleton_placeholders.dart';
 import 'not_found_screen.dart';
 import 'service_selection_screen.dart';
 import 'staff_selection_screen.dart';
@@ -111,12 +112,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
           child: salonsState.when(
-            loading: () => const Center(
-              child: CircularProgressIndicator(
-                color: Colors.black,
-                strokeWidth: 2,
-              ),
-            ),
+            loading: () => const FeedSkeletonList(),
             error: (error, stack) => Center(
               child: Text(
                 'Une erreur est survenue lors du chargement.',

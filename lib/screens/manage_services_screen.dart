@@ -6,6 +6,8 @@ import '../models/prestation_model.dart';
 import '../providers/barber_provider.dart';
 import '../providers/prestation_provider.dart';
 import '../repositories/auth_repository.dart';
+import '../utils/appointment_utils.dart';
+import '../widgets/skeleton_placeholders.dart';
 
 class ManageServicesScreen extends ConsumerStatefulWidget {
   const ManageServicesScreen({super.key});
@@ -95,11 +97,12 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
     }
   }
 
-  void _showAddServiceSheet(
+  void _showServiceFormSheet(
     BuildContext context,
     String coiffeurId,
-    String salonId,
-  ) {
+    String salonId, {
+    PrestationModel? existingService,
+  }) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -110,6 +113,7 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
       builder: (ctx) => _AddServiceBottomSheet(
         coiffeurId: coiffeurId,
         salonId: salonId,
+        existingService: existingService,
       ),
     );
   }
@@ -217,15 +221,32 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
                 ),
                 itemBuilder: (context, index) {
                   final service = services[index];
+                  final dotColor = ServiceColorPalette.parseHex(service.color) ??
+                      ServiceColorPalette.deterministicFromName(service.name);
+
                   return Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
                       vertical: 4,
                     ),
                     child: ListTile(
+                      onTap: () => _showServiceFormSheet(
+                        context,
+                        coiffeurId,
+                        activeSalonId,
+                        existingService: service,
+                      ),
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 6,
+                      ),
+                      leading: Container(
+                        width: 14,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                        ),
                       ),
                       title: Text(
                         service.name,
@@ -247,26 +268,40 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
                           ),
                         ),
                       ),
-                      trailing: IconButton(
-                        icon: Icon(
-                          Icons.delete_outline,
-                          color: Colors.red.shade300,
-                          size: 22,
-                        ),
-                        tooltip: 'Supprimer',
-                        onPressed: () => _confirmDelete(context, service),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              Icons.edit_outlined,
+                              color: Colors.grey.shade600,
+                              size: 20,
+                            ),
+                            tooltip: 'Modifier',
+                            onPressed: () => _showServiceFormSheet(
+                              context,
+                              coiffeurId,
+                              activeSalonId,
+                              existingService: service,
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              Icons.delete_outline,
+                              color: Colors.red.shade300,
+                              size: 22,
+                            ),
+                            tooltip: 'Supprimer',
+                            onPressed: () => _confirmDelete(context, service),
+                          ),
+                        ],
                       ),
                     ),
                   );
                 },
               );
             },
-            loading: () => const Center(
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Colors.black,
-              ),
-            ),
+            loading: () => const PrestationsSkeletonList(shrinkWrap: false),
             error: (error, _) => Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -282,7 +317,7 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () =>
-            _showAddServiceSheet(context, coiffeurId, activeSalonId),
+            _showServiceFormSheet(context, coiffeurId, activeSalonId),
         backgroundColor: Colors.black,
         elevation: 3,
         shape: RoundedRectangleBorder(
@@ -301,10 +336,12 @@ class _ManageServicesScreenState extends ConsumerState<ManageServicesScreen> {
 class _AddServiceBottomSheet extends StatefulWidget {
   final String coiffeurId;
   final String salonId;
+  final PrestationModel? existingService;
 
   const _AddServiceBottomSheet({
     required this.coiffeurId,
     required this.salonId,
+    this.existingService,
   });
 
   @override
@@ -313,11 +350,45 @@ class _AddServiceBottomSheet extends StatefulWidget {
 
 class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
   final _formKey = GlobalKey<FormState>();
-  final _nameController = TextEditingController();
-  final _priceController = TextEditingController();
-  final _durationController = TextEditingController(text: '30');
+  late final TextEditingController _nameController;
+  late final TextEditingController _priceController;
+  late final TextEditingController _durationController;
+  late String _selectedColorHex;
 
   bool _isLoading = false;
+
+  bool get _isEditing => widget.existingService != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existingService;
+    _nameController = TextEditingController(text: existing?.name ?? '');
+    _priceController = TextEditingController(
+      text: existing != null
+          ? (existing.price == existing.price.roundToDouble()
+              ? '${existing.price.toInt()}'
+              : existing.price.toStringAsFixed(2))
+          : '',
+    );
+    _durationController = TextEditingController(
+      text: existing != null ? '${getDurationMinutes(existing)}' : '30',
+    );
+    if (existing?.color != null &&
+        ServiceColorPalette.parseHex(existing!.color) != null) {
+      _selectedColorHex = existing.color!.trim().toUpperCase();
+    } else if (existing != null) {
+      final fallbackColor =
+          ServiceColorPalette.deterministicFromName(existing.name);
+      final matched = ServiceColorPalette.entries.firstWhere(
+        (e) => e.color == fallbackColor,
+        orElse: () => ServiceColorPalette.entries.first,
+      );
+      _selectedColorHex = matched.hex;
+    } else {
+      _selectedColorHex = ServiceColorPalette.entries[1].hex; // Bleu par défaut
+    }
+  }
 
   @override
   void dispose() {
@@ -335,30 +406,53 @@ class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
     final price = double.tryParse(rawPrice);
     final duration = int.tryParse(_durationController.text.trim());
 
-    if (name.isEmpty || price == null || price < 0 || duration == null || duration <= 0) {
+    if (name.isEmpty ||
+        price == null ||
+        price < 0 ||
+        duration == null ||
+        duration <= 0) {
       return;
     }
 
     setState(() => _isLoading = true);
 
     try {
-      await FirebaseFirestore.instance.collection('prestations').add({
+      final payload = <String, dynamic>{
         'name': name,
         'nom': name,
         'price': price,
         'prix': price,
-        'duration': '$duration min',
+        'duration': formatDurationText(duration),
         'duree': duration,
+        'color': _selectedColorHex,
         'coiffeurId': widget.coiffeurId,
         'salonId': widget.salonId,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      };
+
+      if (_isEditing) {
+        await FirebaseFirestore.instance
+            .collection('prestations')
+            .doc(widget.existingService!.id)
+            .update({
+          ...payload,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        await FirebaseFirestore.instance.collection('prestations').add({
+          ...payload,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
 
       if (mounted) {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Prestation "$name" créée avec succès.'),
+            content: Text(
+              _isEditing
+                  ? 'Prestation "$name" mise à jour.'
+                  : 'Prestation "$name" créée avec succès.',
+            ),
             behavior: SnackBarBehavior.floating,
             backgroundColor: Colors.black87,
             shape: RoundedRectangleBorder(
@@ -373,7 +467,7 @@ class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Erreur lors de la création : $e'),
+            content: Text('Erreur lors de l\'enregistrement : $e'),
             behavior: SnackBarBehavior.floating,
             backgroundColor: Colors.red.shade700,
           ),
@@ -417,9 +511,11 @@ class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
                   const SizedBox(height: 18),
 
                   // Titre
-                  const Text(
-                    'Nouvelle prestation',
-                    style: TextStyle(
+                  Text(
+                    _isEditing
+                        ? 'Modifier la prestation'
+                        : 'Nouvelle prestation',
+                    style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
                       color: Colors.black,
@@ -640,9 +736,69 @@ class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 18),
+
+                  // Sélecteur de couleur (palette sobre 8 couleurs)
+                  Text(
+                    'COULEUR DANS L\'AGENDA',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade600,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 10,
+                    children: ServiceColorPalette.entries.map((entry) {
+                      final isSelected = _selectedColorHex.toUpperCase() ==
+                          entry.hex.toUpperCase();
+                      return Tooltip(
+                        message: entry.name,
+                        child: GestureDetector(
+                          onTap: () =>
+                              setState(() => _selectedColorHex = entry.hex),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 140),
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: entry.color,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: isSelected
+                                    ? Colors.black
+                                    : Colors.transparent,
+                                width: 2.2,
+                              ),
+                              boxShadow: isSelected
+                                  ? [
+                                      BoxShadow(
+                                        color: entry.color
+                                            .withValues(alpha: 0.35),
+                                        blurRadius: 6,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: isSelected
+                                ? const Icon(
+                                    Icons.check_rounded,
+                                    color: Colors.white,
+                                    size: 18,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
                   const SizedBox(height: 24),
 
-                  // Bouton Créer la prestation
+                  // Bouton Enregistrer / Créer
                   ElevatedButton(
                     onPressed: _isLoading ? null : _submit,
                     style: ElevatedButton.styleFrom(
@@ -664,9 +820,11 @@ class _AddServiceBottomSheetState extends State<_AddServiceBottomSheet> {
                               color: Colors.white,
                             ),
                           )
-                        : const Text(
-                            'Créer la prestation',
-                            style: TextStyle(
+                        : Text(
+                            _isEditing
+                                ? 'Enregistrer les modifications'
+                                : 'Créer la prestation',
+                            style: const TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w700,
                             ),

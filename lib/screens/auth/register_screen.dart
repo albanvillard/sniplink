@@ -2,7 +2,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../controllers/auth_controller.dart';
-import '../../repositories/auth_repository.dart';
 import '../../utils/firebase_error_helper.dart';
 import '../legal_screen.dart';
 
@@ -53,16 +52,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
             displayName: _nameController.text.trim(),
           );
 
-      ref.invalidate(userModelProvider);
-      try {
-        await ref.read(userModelProvider.future);
-      } catch (_) {}
-
-      if (!mounted) return;
-
-      // Retour à la racine (AuthWrapper dans main.dart) qui route automatiquement
-      // vers ProSetupScreen (si role == 'pro') ou MainScreen (si role == 'client').
-      Navigator.of(context).popUntil((route) => route.isFirst);
+      // Fermeture immédiate de la pile de navigation pour revenir à la racine (AuthWrapper)
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
     } on FirebaseAuthException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

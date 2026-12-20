@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/salon_model.dart';
 import '../../repositories/auth_repository.dart';
-import '../main_screen.dart';
 
 class ProSetupScreen extends ConsumerStatefulWidget {
   const ProSetupScreen({super.key});
@@ -95,22 +94,8 @@ class _ProSetupScreenState extends ConsumerState<ProSetupScreen> {
           .doc(uid)
           .set(updateMap, SetOptions(merge: true));
 
-      // 3. Rafraîchissement du provider utilisateur avant la redirection
-      ref.invalidate(userModelProvider);
-      try {
-        await ref.read(userModelProvider.future);
-      } catch (_) {}
-
-      if (mounted) {
-        if (Navigator.of(context).canPop()) {
-          Navigator.of(context).popUntil((route) => route.isFirst);
-        } else {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (_) => const MainScreen(isProView: true),
-            ),
-          );
-        }
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     } catch (e) {
       if (mounted) {
@@ -192,22 +177,8 @@ class _ProSetupScreenState extends ConsumerState<ProSetupScreen> {
         SetOptions(merge: true),
       );
 
-      // 3. Rafraîchissement du provider utilisateur avant la redirection
-      ref.invalidate(userModelProvider);
-      try {
-        await ref.read(userModelProvider.future);
-      } catch (_) {}
-
-      if (mounted) {
-        if (Navigator.of(context).canPop()) {
-          Navigator.of(context).popUntil((route) => route.isFirst);
-        } else {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (_) => const MainScreen(isProView: true),
-            ),
-          );
-        }
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     } catch (e) {
       if (mounted) {

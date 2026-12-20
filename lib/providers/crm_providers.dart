@@ -110,7 +110,7 @@ final salonClientsProvider = StreamProvider<List<CrmClient>>((ref) {
       .where('salonId', isEqualTo: activeSalonId)
       .snapshots()
       .asyncMap((snapshot) async {
-    // 1. Regrouper les rendez-vous par clientId unique (en ignorant 'ADMIN' ou vide)
+    // 1. Regrouper les rendez-vous par clientId unique (en ignorant 'ADMIN', 'MANUAL', isManual ou vide)
     final Map<String, List<AppointmentModel>> appointmentsByClient = {};
 
     for (final doc in snapshot.docs) {
@@ -120,8 +120,11 @@ final salonClientsProvider = StreamProvider<List<CrmClient>>((ref) {
       });
 
       final clientId = appointment.clientId.trim();
+      final upperClientId = clientId.toUpperCase();
       if (clientId.isEmpty ||
-          clientId.toUpperCase() == 'ADMIN' ||
+          upperClientId == 'ADMIN' ||
+          upperClientId == 'MANUAL' ||
+          appointment.isManual ||
           _isBlockedStatus(appointment.status)) {
         continue;
       }
@@ -249,7 +252,11 @@ final clientHistoryProvider =
           ? userModel!.activeSalonId!.trim()
           : (activeSalon?.id.trim() ?? '');
 
-  if (query.coiffeurId.trim().isEmpty || query.clientId.trim().isEmpty) {
+  final upperClientId = query.clientId.trim().toUpperCase();
+  if (query.coiffeurId.trim().isEmpty ||
+      upperClientId.isEmpty ||
+      upperClientId == 'MANUAL' ||
+      upperClientId == 'ADMIN') {
     return Stream.value([]);
   }
 
