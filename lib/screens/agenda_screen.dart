@@ -15,6 +15,7 @@ import '../providers/review_provider.dart';
 import '../repositories/auth_repository.dart';
 import '../utils/appointment_utils.dart';
 import '../utils/time_utils.dart';
+import 'pro_stats_screen.dart';
 import 'schedule_settings_screen.dart';
 import 'slot_selection_screen.dart';
 
@@ -286,7 +287,8 @@ final _serviceNameProvider =
   return 'Prestation';
 });
 
-void _showAppointmentDetailsBottomSheet(
+/// Ouvre la modale de détail / modification / suppression d'un RDV (partagée entre Planning du jour et Fichier client).
+void showAppointmentDetailsBottomSheet(
   BuildContext context,
   AppointmentModel appointment,
 ) {
@@ -301,6 +303,47 @@ void _showAppointmentDetailsBottomSheet(
       child: _AppointmentDetailsBottomSheet(appointment: appointment),
     ),
   );
+}
+
+/// Ouvre la modale de création de RDV côté Pro :
+/// - Sans `preselectedClientId` : RDV de passage (`clientId: 'MANUAL'`, `isManual: true`).
+/// - Avec `preselectedClientId` : RDV pré-rempli pour un client inscrit (`isManual: false`, `source: 'en_ligne'`).
+void showProCreateAppointmentBottomSheet(
+  BuildContext context, {
+  required DateTime initialDate,
+  String? initialTimeSlot,
+  required String coiffeurId,
+  required String salonId,
+  String? preselectedClientId,
+  String? preselectedClientName,
+  String? preselectedClientPhone,
+}) {
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetContext) => Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+      ),
+      child: _CreateManualAppointmentBottomSheet(
+        initialDate: initialDate,
+        initialTimeSlot: initialTimeSlot,
+        coiffeurId: coiffeurId,
+        salonId: salonId,
+        preselectedClientId: preselectedClientId,
+        preselectedClientName: preselectedClientName,
+        preselectedClientPhone: preselectedClientPhone,
+      ),
+    ),
+  );
+}
+
+void _showAppointmentDetailsBottomSheet(
+  BuildContext context,
+  AppointmentModel appointment,
+) {
+  showAppointmentDetailsBottomSheet(context, appointment);
 }
 
 class AgendaScreen extends ConsumerWidget {
@@ -1513,6 +1556,21 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
                       ),
                     ),
                     IconButton(
+                      tooltip: 'Statistiques',
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const ProStatsScreen(),
+                          ),
+                        );
+                      },
+                      icon: const Icon(
+                        Icons.bar_chart_rounded,
+                        color: Colors.black,
+                        size: 21,
+                      ),
+                    ),
+                    IconButton(
                       tooltip: 'Horaires du salon',
                       onPressed: () {
                         Navigator.of(context).push(
@@ -1732,6 +1790,34 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
                 final nowTopPx =
                     (nowMinutes - timelineStartMin) * _pixelsPerMinute;
 
+                // Détecte si la ligne "Maintenant" passe exactement sur un texte "Disponible"
+                bool nowCrossesDisponibleText = false;
+                if (showNowLine) {
+                  for (int slotIdx = 0; slotIdx < totalSlots; slotIdx++) {
+                    final slotTopPx = slotIdx * _slotHeight30Min;
+                    if (nowTopPx >= slotTopPx + 14 &&
+                        nowTopPx <= slotTopPx + 50) {
+                      final slotMin = timelineStartMin + (slotIdx * 30);
+                      final sStart = DateTime(
+                        selectedDate.year,
+                        selectedDate.month,
+                        selectedDate.day,
+                        slotMin ~/ 60,
+                        slotMin % 60,
+                      );
+                      final sEnd = sStart.add(const Duration(minutes: 30));
+                      if (!_isSlotCoveredByAppointment(
+                        sStart,
+                        sEnd,
+                        activeAppointments,
+                      )) {
+                        nowCrossesDisponibleText = true;
+                      }
+                      break;
+                    }
+                  }
+                }
+
                 return Column(
                   children: [
                     if (showPreTimelineBanner)
@@ -1879,16 +1965,51 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
                                                                     .shade100,
                                                               ),
                                                             ),
-                                                            child: Text(
-                                                              'Disponible',
-                                                              style: TextStyle(
-                                                                fontSize: 12.5,
-                                                                color: Colors
-                                                                    .grey
-                                                                    .shade400,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w400,
+                                                            child: Container(
+                                                              padding:
+                                                                  const EdgeInsets
+                                                                      .symmetric(
+                                                                horizontal: 6,
+                                                                vertical: 2,
+                                                              ),
+                                                              decoration:
+                                                                  BoxDecoration(
+                                                                color: isPastSlot
+                                                                    ? Colors
+                                                                        .grey
+                                                                        .shade50
+                                                                        .withValues(
+                                                                          alpha:
+                                                                              0.92,
+                                                                        )
+                                                                    : Colors
+                                                                        .white
+                                                                        .withValues(
+                                                                          alpha:
+                                                                              0.92,
+                                                                        ),
+                                                                borderRadius:
+                                                                    BorderRadius
+                                                                        .circular(
+                                                                            4),
+                                                              ),
+                                                              child: Text(
+                                                                'Disponible',
+                                                                maxLines: 1,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                                style:
+                                                                    TextStyle(
+                                                                  fontSize:
+                                                                      12.5,
+                                                                  color: Colors
+                                                                      .grey
+                                                                      .shade400,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w400,
+                                                                ),
                                                               ),
                                                             ),
                                                           ),
@@ -2023,7 +2144,35 @@ class _CoiffeurAgendaViewState extends ConsumerState<_CoiffeurAgendaView> {
                                             Expanded(
                                               child: Container(
                                                 height: 1.5,
-                                                color: _nowCoralColor,
+                                                decoration: BoxDecoration(
+                                                  color:
+                                                      nowCrossesDisponibleText
+                                                          ? null
+                                                          : _nowCoralColor,
+                                                  gradient:
+                                                      nowCrossesDisponibleText
+                                                          ? LinearGradient(
+                                                              colors: [
+                                                                _nowCoralColor
+                                                                    .withValues(
+                                                                  alpha: 0.25,
+                                                                ),
+                                                                _nowCoralColor
+                                                                    .withValues(
+                                                                  alpha: 0.25,
+                                                                ),
+                                                                _nowCoralColor,
+                                                                _nowCoralColor,
+                                                              ],
+                                                              stops: const [
+                                                                0.0,
+                                                                0.22,
+                                                                0.34,
+                                                                1.0,
+                                                              ],
+                                                            )
+                                                          : null,
+                                                ),
                                               ),
                                             ),
                                           ],
@@ -2234,43 +2383,54 @@ class _BookedTimelineCard extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      // Ligne 1 : Client + mention discrète (De passage / Instagram / Téléphone) + pilule statut
+                      // Ligne 1 : Client + mention discrète (De passage / Instagram / Téléphone) + pilule statut alignée à droite
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Flexible(
-                            child: _ClientNameLabel(
-                              appointment: appointment,
-                              isCancelled: isCancelled,
-                              fontSize: isCompact ? 13.5 : 14.5,
+                          Expanded(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: _ClientNameLabel(
+                                    appointment: appointment,
+                                    isCancelled: isCancelled,
+                                    fontSize: isCompact ? 13.5 : 14.5,
+                                  ),
+                                ),
+                                if (appointment.manualSourceLabel != null) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.82),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.12),
+                                        width: 0.7,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      appointment.manualSourceLabel!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.grey.shade800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
-                          if (appointment.manualSourceLabel != null) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.78),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: Colors.black.withValues(alpha: 0.12),
-                                  width: 0.7,
-                                ),
-                              ),
-                              child: Text(
-                                appointment.manualSourceLabel!,
-                                style: TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.grey.shade800,
-                                ),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(width: 6),
-                          const Spacer(),
+                          const SizedBox(width: 8),
                           _StatusBadge(
                             statusKey:
                                 isOngoing ? 'ongoing' : normalizedStatus,
@@ -2279,43 +2439,54 @@ class _BookedTimelineCard extends ConsumerWidget {
                       ),
                       const SizedBox(height: 2),
 
-                      // Ligne 2 : Plage horaire explicite + Prestation + Prix
+                      // Ligne 2 : Plage horaire explicite + Prestation (tronquée proprement) + Prix aligné à droite
                       if (isCompact)
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
-                            Text(
-                              appointment.timeRangeLabel,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: isCancelled
-                                    ? Colors.grey.shade500
-                                    : serviceColor,
-                              ),
-                            ),
-                            Text(
-                              ' · ',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: Colors.grey.shade500,
-                              ),
-                            ),
                             Expanded(
-                              child: _PrestationLabel(
-                                appointment: appointment,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.grey.shade800,
-                                  fontWeight: FontWeight.w500,
-                                  decoration: isCancelled
-                                      ? TextDecoration.lineThrough
-                                      : null,
-                                ),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    appointment.timeRangeLabel,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: isCancelled
+                                          ? Colors.grey.shade500
+                                          : serviceColor,
+                                    ),
+                                  ),
+                                  Text(
+                                    ' · ',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: Colors.grey.shade500,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: _PrestationLabel(
+                                      appointment: appointment,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey.shade800,
+                                        fontWeight: FontWeight.w500,
+                                        decoration: isCancelled
+                                            ? TextDecoration.lineThrough
+                                            : null,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 8),
                             Text(
                               _formatAppointmentPrice(appointment.price),
+                              maxLines: 1,
+                              softWrap: false,
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,
@@ -2341,6 +2512,7 @@ class _BookedTimelineCard extends ConsumerWidget {
                         ),
                         const SizedBox(height: 4),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
                             Expanded(
                               child: _PrestationLabel(
@@ -2358,6 +2530,8 @@ class _BookedTimelineCard extends ConsumerWidget {
                             const SizedBox(width: 8),
                             Text(
                               _formatAppointmentPrice(appointment.price),
+                              maxLines: 1,
+                              softWrap: false,
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w800,
@@ -4253,20 +4427,24 @@ class _LeaveReviewBottomSheetState
   }
 }
 
-/// BottomSheet épuré "Nouveau RDV de passage" côté Pro :
-/// création rapide d'un blocage nominatif (`clientId: 'MANUAL'`, `isManual: true`)
-/// sans création de fiche client séparée ni fusion de comptes.
+/// BottomSheet épuré "Nouveau RDV de passage" ou "Nouveau RDV" (si pré-rempli depuis le Fichier client).
 class _CreateManualAppointmentBottomSheet extends ConsumerStatefulWidget {
   final DateTime initialDate;
   final String? initialTimeSlot;
   final String coiffeurId;
   final String salonId;
+  final String? preselectedClientId;
+  final String? preselectedClientName;
+  final String? preselectedClientPhone;
 
   const _CreateManualAppointmentBottomSheet({
     required this.initialDate,
     this.initialTimeSlot,
     required this.coiffeurId,
     required this.salonId,
+    this.preselectedClientId,
+    this.preselectedClientName,
+    this.preselectedClientPhone,
   });
 
   @override
@@ -4287,6 +4465,10 @@ class _CreateManualAppointmentBottomSheetState
   String _selectedSource = 'sur_place';
   bool _isSaving = false;
 
+  bool get _isRegisteredClient =>
+      widget.preselectedClientId != null &&
+      widget.preselectedClientId!.trim().isNotEmpty;
+
   static const List<({String key, String label})> _sourceOptions = [
     (key: 'sur_place', label: 'Sur place'),
     (key: 'instagram', label: 'Instagram'),
@@ -4305,6 +4487,17 @@ class _CreateManualAppointmentBottomSheetState
     _selectedTimeSlot = widget.initialTimeSlot?.trim().isNotEmpty == true
         ? widget.initialTimeSlot!.trim()
         : null;
+    if (widget.preselectedClientName != null &&
+        widget.preselectedClientName!.trim().isNotEmpty) {
+      _nameController.text = widget.preselectedClientName!.trim();
+    }
+    if (widget.preselectedClientPhone != null &&
+        widget.preselectedClientPhone!.trim().isNotEmpty) {
+      _phoneController.text = widget.preselectedClientPhone!.trim();
+    }
+    if (_isRegisteredClient) {
+      _selectedSource = 'en_ligne';
+    }
   }
 
   @override
@@ -4396,6 +4589,10 @@ class _CreateManualAppointmentBottomSheetState
       final end = start.add(Duration(minutes: durationMins));
 
       await ref.read(bookingProvider.notifier).createManualAppointment(
+            clientId: _isRegisteredClient
+                ? widget.preselectedClientId!.trim()
+                : 'MANUAL',
+            isManual: !_isRegisteredClient,
             clientName: _nameController.text.trim(),
             coiffeurId: widget.coiffeurId,
             coiffeurName: coiffeurName,
@@ -4406,7 +4603,7 @@ class _CreateManualAppointmentBottomSheetState
             durationMinutes: durationMins,
             date: _selectedDate,
             timeSlot: _selectedTimeSlot!,
-            source: _selectedSource,
+            source: _isRegisteredClient ? 'en_ligne' : _selectedSource,
             clientPhone: _phoneController.text.trim(),
             notes: _notesController.text.trim(),
           );
@@ -4417,7 +4614,9 @@ class _CreateManualAppointmentBottomSheetState
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'RDV de passage ajouté (${formatTimeRange(start, end)}).',
+            _isRegisteredClient
+                ? 'Rendez-vous réservé (${formatTimeRange(start, end)}).'
+                : 'RDV de passage ajouté (${formatTimeRange(start, end)}).',
             style: const TextStyle(
               color: Colors.white,
               fontWeight: FontWeight.w600,
@@ -4620,9 +4819,11 @@ class _CreateManualAppointmentBottomSheetState
                     ),
                   ),
 
-                  const Text(
-                    'Nouveau RDV de passage',
-                    style: TextStyle(
+                  Text(
+                    _isRegisteredClient
+                        ? 'Nouveau rendez-vous'
+                        : 'Nouveau RDV de passage',
+                    style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
                       color: Colors.black,
@@ -4631,7 +4832,9 @@ class _CreateManualAppointmentBottomSheetState
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Blocage nominatif rapide (Instagram, téléphone, sur place).',
+                    _isRegisteredClient
+                        ? 'Réservation directe pour ${_nameController.text.trim()}.'
+                        : 'Blocage nominatif rapide (Instagram, téléphone, sur place).',
                     style: TextStyle(
                       fontSize: 13,
                       color: Colors.grey.shade600,
@@ -4910,53 +5113,57 @@ class _CreateManualAppointmentBottomSheetState
                     ),
                   ],
 
-                  const SizedBox(height: 18),
+                  if (!_isRegisteredClient) ...[
+                    const SizedBox(height: 18),
 
-                  // 4. ORIGINE (PUCES RAPIDES)
-                  Text(
-                    'ORIGINE',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.grey.shade500,
-                      letterSpacing: 1.1,
+                    // 4. ORIGINE (PUCES RAPIDES)
+                    Text(
+                      'ORIGINE',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey.shade500,
+                        letterSpacing: 1.1,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: _sourceOptions.map((opt) {
-                      final isSelected = _selectedSource == opt.key;
-                      return GestureDetector(
-                        onTap: () => setState(() => _selectedSource = opt.key),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 140),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 13,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isSelected ? Colors.black : Colors.white,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: isSelected
-                                  ? Colors.black
-                                  : Colors.grey.shade300,
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _sourceOptions.map((opt) {
+                        final isSelected = _selectedSource == opt.key;
+                        return GestureDetector(
+                          onTap: () =>
+                              setState(() => _selectedSource = opt.key),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 140),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isSelected ? Colors.black : Colors.white,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: isSelected
+                                    ? Colors.black
+                                    : Colors.grey.shade300,
+                              ),
+                            ),
+                            child: Text(
+                              opt.label,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color:
+                                    isSelected ? Colors.white : Colors.black87,
+                              ),
                             ),
                           ),
-                          child: Text(
-                            opt.label,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: isSelected ? Colors.white : Colors.black87,
-                            ),
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
+                        );
+                      }).toList(),
+                    ),
+                  ],
 
                   const SizedBox(height: 18),
 

@@ -287,3 +287,53 @@ class StaffSkeletonList extends StatelessWidget {
     );
   }
 }
+
+/// Squelette minimaliste pour le Fichier client (`ProClientsScreen`).
+class ClientsSkeletonList extends StatelessWidget {
+  final int itemCount;
+
+  const ClientsSkeletonList({super.key, this.itemCount = 6});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.separated(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      itemCount: itemCount,
+      separatorBuilder: (_, _) => Divider(
+        height: 1,
+        thickness: 0.5,
+        color: Colors.grey.shade200,
+      ),
+      itemBuilder: (_, index) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+        child: Row(
+          children: [
+            const SkeletonBox(width: 44, height: 44, isCircle: true),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SkeletonBox(
+                    width: index.isEven ? 140 : 115,
+                    height: 14,
+                    borderRadius: 6,
+                  ),
+                  const SizedBox(height: 8),
+                  SkeletonBox(
+                    width: index.isEven ? 190 : 155,
+                    height: 11,
+                    borderRadius: 6,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            const SkeletonBox(width: 54, height: 20, borderRadius: 10),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -304,8 +304,10 @@ class BookingNotifier extends AsyncNotifier<void> {
     }
   }
 
-  /// Crée rapidement un RDV "de passage" (sans fiche client séparée) dans `appointments`
-  /// avec `clientId: 'MANUAL'`, `isManual: true`, et contrôle anti-chevauchement strict.
+  /// Crée rapidement un RDV côté Pro dans `appointments` :
+  /// - Par défaut (`clientId == 'MANUAL'`, `isManual: true`) : RDV de passage sans fiche client.
+  /// - Depuis le Fichier client (`clientId == client.uid`, `isManual: false`, `source: 'en_ligne'`) :
+  ///   RDV rattaché au compte inscrit existant, cohérent avec la page Statistiques.
   Future<void> createManualAppointment({
     required String clientName,
     required String coiffeurId,
@@ -317,6 +319,8 @@ class BookingNotifier extends AsyncNotifier<void> {
     required int durationMinutes,
     required DateTime date,
     required String timeSlot,
+    String clientId = 'MANUAL',
+    bool isManual = true,
     String source = 'sur_place',
     String clientPhone = '',
     String notes = '',
@@ -338,11 +342,13 @@ class BookingNotifier extends AsyncNotifier<void> {
           FirebaseFirestore.instance.collection('appointments').doc();
       final cleanedNote = notes.trim();
       final cleanedPhone = clientPhone.trim();
+      final effectiveClientId =
+          clientId.trim().isNotEmpty ? clientId.trim() : 'MANUAL';
 
       await docRef.set({
         'id': docRef.id,
-        'clientId': 'MANUAL',
-        'isManual': true,
+        'clientId': effectiveClientId,
+        'isManual': isManual,
         'source': source,
         'clientName': clientName.trim(),
         'clientPhone': cleanedPhone,

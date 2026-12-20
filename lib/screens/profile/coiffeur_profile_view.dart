@@ -17,6 +17,7 @@ import '../manage_services_screen.dart';
 import '../pro_portfolio_screen.dart';
 import '../pro_reviews_screen.dart';
 import '../pro_social_links_screen.dart';
+import '../pro_stats_screen.dart';
 import '../schedule_settings_screen.dart';
 
 class CoiffeurProfileView extends ConsumerStatefulWidget {
@@ -648,6 +649,35 @@ class _CoiffeurProfileViewState extends ConsumerState<CoiffeurProfileView> {
                 const SizedBox(height: 8),
                 _buildMenuContainer(
                   children: [
+                    ListTile(
+                      leading: const Icon(
+                        Icons.bar_chart_rounded,
+                        color: Colors.black,
+                        size: 22,
+                      ),
+                      title: const Text(
+                        'Statistiques',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        color: Colors.grey.shade400,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const ProStatsScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: Colors.grey[200]),
                     ListTile(
                       leading: const Icon(
                         Icons.schedule,

@@ -215,6 +215,7 @@ class _SlotSelectionScreenState extends ConsumerState<SlotSelectionScreen> {
         id: '',
         clientId: clientId,
         clientName: clientName,
+        clientPhone: userModel?.phoneNumber,
         serviceId: widget.prestation.id,
         serviceName: widget.prestation.name,
         coiffeurId:

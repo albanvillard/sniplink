@@ -167,10 +167,25 @@ class AppointmentModel {
       parsedPrice = double.tryParse(cleaned) ?? 0.0;
     }
 
+    String? firstNonEmptyPhone(List<dynamic> candidates) {
+      for (final item in candidates) {
+        if (item == null) continue;
+        final trimmed = item.toString().trim();
+        if (trimmed.isNotEmpty) return trimmed;
+      }
+      return null;
+    }
+
     final parsedClientId = (map['clientId'] ?? '').toString().trim();
     final parsedIsManual =
         map['isManual'] == true || parsedClientId.toUpperCase() == 'MANUAL';
-    final rawPhone = map['clientPhone']?.toString().trim();
+    final rawPhone = firstNonEmptyPhone([
+      map['clientPhone'],
+      map['phone'],
+      map['phoneNumber'],
+      map['telephone'],
+      map['tel'],
+    ]);
     final rawSource = map['source']?.toString().trim();
     final rawNote = (map['notes'] ?? map['note'])?.toString();
 

@@ -47,7 +47,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         data['firstName'] = _firstNameController.text.trim();
         data['lastName'] = _lastNameController.text.trim();
         // On combine prénom et nom pour le displayName
-        data['displayName'] = '${_firstNameController.text.trim()} ${_lastNameController.text.trim()}';
+        data['displayName'] =
+            '${_firstNameController.text.trim()} ${_lastNameController.text.trim()}';
+        final phone = _phoneController.text.trim();
+        data['phone'] = phone;
+        data['phoneNumber'] = phone;
       } else {
         data['displayName'] = _displayNameController.text.trim();
         data['specialty'] = _specialtyController.text.trim();

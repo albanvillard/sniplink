@@ -156,6 +156,9 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final userModel = ref.watch(userModelProvider).value;
+    final isPro = userModel?.isPro == true;
+
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
@@ -195,8 +198,8 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Champ 1 : Nom complet / Nom du salon
-                  _buildLabel('NOM COMPLET / NOM DU SALON'),
+                  // Champ 1 : Nom complet (ou Nom du salon côté Pro)
+                  _buildLabel(isPro ? 'NOM COMPLET / NOM DU SALON' : 'NOM COMPLET'),
                   const SizedBox(height: 8),
                   TextFormField(
                     controller: _nameController,
@@ -207,20 +210,22 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                       color: Colors.black,
                     ),
                     decoration: _inputDecoration(
-                      hintText: 'Ex: Studio Barber, Thomas Dupont',
+                      hintText: isPro
+                          ? 'Ex: Studio Barber, Thomas Dupont'
+                          : 'Ex: Thomas Dupont',
                       prefixIcon: Icons.person_outline,
                     ),
                     validator: (value) {
                       if (value == null || value.trim().isEmpty) {
-                        return 'Veuillez saisir votre nom ou nom du salon';
+                        return 'Veuillez saisir votre nom';
                       }
                       return null;
                     },
                   ),
                   const SizedBox(height: 24),
 
-                  // Champ 2 : Numéro de téléphone
-                  _buildLabel('NUMÉRO DE TÉLÉPHONE'),
+                  // Champ 2 : Numéro de téléphone (optionnel)
+                  _buildLabel('TÉLÉPHONE (OPTIONNEL)'),
                   const SizedBox(height: 8),
                   TextFormField(
                     controller: _phoneController,
@@ -235,27 +240,29 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                       prefixIcon: Icons.phone_outlined,
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  if (isPro) ...[
+                    const SizedBox(height: 24),
 
-                  // Champ 3 : Description
-                  _buildLabel('DESCRIPTION / SPÉCIALITÉ'),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _descriptionController,
-                    maxLines: 4,
-                    textCapitalization: TextCapitalization.sentences,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                      color: Colors.black,
-                      height: 1.4,
+                    // Champ 3 : Description (Pro uniquement)
+                    _buildLabel('DESCRIPTION / SPÉCIALITÉ'),
+                    const SizedBox(height: 8),
+                    TextFormField(
+                      controller: _descriptionController,
+                      maxLines: 4,
+                      textCapitalization: TextCapitalization.sentences,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.black,
+                        height: 1.4,
+                      ),
+                      decoration: _inputDecoration(
+                        hintText:
+                            'Ex: Spécialiste du dégradé à blanc, taille de barbe au coupe-chou et soins capillaires.',
+                        prefixIcon: Icons.edit_note_outlined,
+                      ),
                     ),
-                    decoration: _inputDecoration(
-                      hintText:
-                          'Ex: Spécialiste du dégradé à blanc, taille de barbe au coupe-chou et soins capillaires.',
-                      prefixIcon: Icons.edit_note_outlined,
-                    ),
-                  ),
+                  ],
                   const SizedBox(height: 40),
 
                   // Bouton Sauvegarder

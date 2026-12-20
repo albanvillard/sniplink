@@ -294,10 +294,25 @@ class UserModel {
         ? rawLoyalty.toInt()
         : int.tryParse(rawLoyalty?.toString() ?? '0') ?? 0;
 
+    String? firstNonEmpty(List<dynamic> candidates) {
+      for (final item in candidates) {
+        if (item == null) continue;
+        final trimmed = item.toString().trim();
+        if (trimmed.isNotEmpty) return trimmed;
+      }
+      return null;
+    }
+
     final rawRole = (map['role'] ?? '').toString().trim();
     final rawDisplayName =
         (map['displayName'] ?? map['name'] ?? '').toString().trim();
-    final rawPhone = (map['phone'] ?? map['phoneNumber'])?.toString().trim();
+    final rawPhone = firstNonEmpty([
+      map['phone'],
+      map['phoneNumber'],
+      map['telephone'],
+      map['tel'],
+      map['clientPhone'],
+    ]);
     final rawSlotDuration = map['slotDuration'];
     final parsedSlotDuration = rawSlotDuration is num
         ? rawSlotDuration.toInt()

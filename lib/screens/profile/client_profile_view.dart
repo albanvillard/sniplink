@@ -126,6 +126,18 @@ class ClientProfileView extends ConsumerWidget {
                           ),
                         ),
                       ],
+                      if (userModel?.phoneNumber?.trim().isNotEmpty == true) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          userModel!.phoneNumber!.trim(),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: Colors.grey.shade600,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
